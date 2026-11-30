@@ -30,8 +30,15 @@ export async function memberPhotoColumn(database: Knex): Promise<boolean> {
 /**
  * The `hasPhoto` select expression, or null when this schema has no photo
  * column. `qualifier` is the table alias used by the query (e.g. `'m.'`).
+ *
+ * The expression is returned inside an object on purpose: a Knex Raw is a
+ * thenable that executes itself when awaited, so an async function cannot
+ * resolve directly to one without running the fragment as a whole query.
  */
-export async function memberHasPhotoSelect(database: Knex, qualifier = ''): Promise<any | null> {
+export async function memberHasPhotoSelect(
+  database: Knex,
+  qualifier = '',
+): Promise<{ expression: any } | null> {
   if (!(await memberPhotoColumn(database))) return null;
-  return database.raw(`(${qualifier}photo IS NOT NULL) as "hasPhoto"`);
+  return { expression: database.raw(`(${qualifier}photo IS NOT NULL) as "hasPhoto"`) };
 }

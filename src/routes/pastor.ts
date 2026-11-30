@@ -155,7 +155,7 @@ router.get('/members/search', async (req: AuthRequest, res) => {
     const columns = Object.keys(await db('members').columnInfo()).filter((c) => c !== 'photo');
     let query2 = query.select(columns);
     const photoFlag = await memberHasPhotoSelect(db);
-    if (photoFlag) query2 = query2.select(photoFlag);
+    if (photoFlag) query2 = query2.select(photoFlag.expression);
     const rows = await query2
       .orderBy('firstName', 'asc')
       .orderBy('lastName', 'asc')
@@ -178,7 +178,7 @@ router.get('/members/:id/profile', async (req: AuthRequest, res) => {
     let profileQuery = db('members')
       .where({ id: req.params.id, tenantId })
       .select(columns);
-    if (photoFlag) profileQuery = profileQuery.select(photoFlag);
+    if (photoFlag) profileQuery = profileQuery.select(photoFlag.expression);
     const member = await profileQuery.first();
     if (!member) return res.status(404).json({ error: 'Member not found' });
     const notes = await db('pastoral_notes')

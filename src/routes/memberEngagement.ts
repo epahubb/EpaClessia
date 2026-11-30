@@ -62,7 +62,7 @@ router.put('/directory/preferences', handle(async (req: any, res: any) => {
 router.get('/directory', handle(async (req: any, res: any) => {
   const photoFlag = await memberHasPhotoSelect(db);
   let query = db('members').where({ tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }).select('id','firstName','lastName','photoUrl','occupation','phone','email','directoryShowPhone','directoryShowEmail');
-  if (photoFlag) query = query.select(photoFlag);
+  if (photoFlag) query = query.select(photoFlag.expression);
   const rows = await query.orderBy('lastName').limit(1000);
   res.json({ data: rows.map(m => ({ id: m.id, name: [m.firstName,m.lastName].join(' '), photoUrl: m.photoUrl, hasPhoto: Boolean(m.hasPhoto), occupation: m.occupation, phone: m.directoryShowPhone ? m.phone : null, email: m.directoryShowEmail ? m.email : null })) });
 }));

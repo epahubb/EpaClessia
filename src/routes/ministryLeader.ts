@@ -211,7 +211,7 @@ router.get('/ministries/:id/members', async (req: AuthRequest, res) => {
       })
       .where({ 'mm.tenantId': tid(req), 'mm.ministryId': req.params.id })
       .select('mm.*');
-    if (photoFlag) rosterQuery = rosterQuery.select(photoFlag);
+    if (photoFlag) rosterQuery = rosterQuery.select(photoFlag.expression);
     const members = await rosterQuery
       .orderBy('mm.name', 'asc')
       .catch(() => []);

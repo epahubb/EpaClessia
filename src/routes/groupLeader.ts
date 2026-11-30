@@ -48,7 +48,7 @@ router.get('/groups/:id/overview', handle(async (req: AuthRequest, res: any) => 
   const tenantId = req.user!.tenantId;
   const photoFlag = await memberHasPhotoSelect(db);
   const memberQuery = db('members').where({ tenantId, groupId: group.id }).select('id', 'firstName', 'lastName', 'membershipId', 'phone', 'email', 'membershipStatus');
-  if (photoFlag) memberQuery.select(photoFlag);
+  if (photoFlag) memberQuery.select(photoFlag.expression);
   const members = await memberQuery.orderBy('lastName').limit(2001);
   if (members.length > 2000) return res.status(422).json({ error: 'This group exceeds 2,000 members. Split the group before loading its care dashboard.' });
   const marks = await attendance(tenantId, group.id, range);
