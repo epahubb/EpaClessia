@@ -1,4 +1,5 @@
 import AuthedImageField from '../../components/common/AuthedImageField';
+import MemberAvatar from '../../components/common/MemberAvatar';
 import useAuthedImage from '../../hooks/useAuthedImage';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -356,7 +357,13 @@ export default function MemberProfile() {
                 {data.familyMembers.map((m) => (
                   <ListItem key={m.id} disableGutters>
                     <ListItemAvatar>
-                      <Avatar>{(m.firstName || '?').charAt(0)}</Avatar>
+                      <MemberAvatar
+                        memberId={m.id}
+                        firstName={m.firstName}
+                        lastName={m.lastName}
+                        photoPath={`/member/members/${encodeURIComponent(m.id)}/photo`}
+                        size={40}
+                      />
                     </ListItemAvatar>
                     <ListItemText
                       primary={`${m.firstName} ${m.lastName}`}

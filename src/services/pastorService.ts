@@ -11,8 +11,10 @@ export const pastorService = {
   },
 
   // Member Care
-  searchMembers: async (query: string) => {
-    const response = await api.get('/pastor/members/search', { params: { q: query } });
+  searchMembers: async (query: string, params?: { page?: number; limit?: number }) => {
+    const response = await api.get('/pastor/members/search', {
+      params: { q: query, page: params?.page ?? 1, limit: params?.limit ?? 50 },
+    });
     return response.data;
   },
   getMemberProfile: async (id: string) => {

@@ -6,7 +6,6 @@ import {
   Grid,
   Card,
   CardContent,
-  Avatar,
   Chip,
   Snackbar,
   Alert,
@@ -25,6 +24,7 @@ import {
   DirectoryEntry,
   DirectoryPreferences,
 } from '../../services/memberEngagementService';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
 
@@ -182,9 +182,15 @@ export default function MemberDirectory() {
               <Card>
                 <CardContent>
                   <Stack direction="row" spacing={2} alignItems="center">
-                    <Avatar src={e.photoUrl || undefined} sx={{ width: 56, height: 56 }}>
-                      {initials(e.name)}
-                    </Avatar>
+                    <MemberAvatar
+                      memberId={e.id}
+                      firstName={e.name}
+                      hasPhoto={e.hasPhoto}
+                      photoUrl={e.photoUrl}
+                      photoPath={e.hasPhoto ? `/member/directory/${encodeURIComponent(e.id)}/photo` : null}
+                      size={56}
+                      fallbackText={initials(e.name)}
+                    />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="subtitle1" fontWeight={700} noWrap>
                         {e.name}

@@ -9,6 +9,7 @@ import db from '../lib/db';
 import { auditLog } from '../middleware/audit';
 import type { AuthRequest } from '../middleware/auth';
 import { groupWithMeetingDays } from '../lib/groupMeetingDays';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { attendanceDateRange, defaultAttendanceRange, summarizeMemberAttendance } from '../lib/memberAttendance';
 const router = Router();
 router.use((req: AuthRequest, res, next) => {
@@ -45,7 +46,10 @@ router.get('/groups/:id/overview', handle(async (req: AuthRequest, res: any) => 
   const group = await assignedGroup(req, req.params.id); if (!group) return res.status(404).json({ error: 'Assigned group not found.' });
   let range; try { range = dateRange(req); } catch (e: any) { return res.status(400).json({ error: e.message }); }
   const tenantId = req.user!.tenantId;
-  const members = await db('members').where({ tenantId, groupId: group.id }).select('id', 'firstName', 'lastName', 'membershipId', 'phone', 'email', 'membershipStatus').orderBy('lastName').limit(2001);
+  const photoFlag = await memberHasPhotoSelect(db);
+  const memberQuery = db('members').where({ tenantId, groupId: group.id }).select('id', 'firstName', 'lastName', 'membershipId', 'phone', 'email', 'membershipStatus');
+  if (photoFlag) memberQuery.select(photoFlag);
+  const members = await memberQuery.orderBy('lastName').limit(2001);
   if (members.length > 2000) return res.status(422).json({ error: 'This group exceeds 2,000 members. Split the group before loading its care dashboard.' });
   const marks = await attendance(tenantId, group.id, range);
   const ids = members.map(m => m.id);

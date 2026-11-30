@@ -7,6 +7,7 @@ import {
 } from '@mui/material';
 import { RefreshCw, Send, UserCheck } from 'lucide-react';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 /**
  * Member engagement and absence follow-up.
@@ -146,7 +147,7 @@ const EngagementPanel: React.FC = () => {
               <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>No members to show.</TableCell></TableRow>
             ) : rows.map((r) => (
               <TableRow key={r.id} hover>
-                <TableCell>{r.name || '\u2014'}</TableCell>
+                <TableCell><Stack direction="row" spacing={1} alignItems="center"><MemberAvatar memberId={r.id} firstName={r.firstName} lastName={r.lastName} hasPhoto={r.hasPhoto} size={28}/><span>{r.name || '—'}</span></Stack></TableCell>
                 <TableCell>
                   {statusChip(r.engagementStatus)}
                   {r.engagementLocked && <Chip size="small" label="set manually" sx={{ ml: 0.5 }} />}

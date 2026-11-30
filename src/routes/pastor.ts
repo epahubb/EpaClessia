@@ -1,5 +1,6 @@
 import { Router, Response, NextFunction } from 'express';
 import db from '../lib/db';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { AuthRequest } from '../middleware/auth';
 
 /**
@@ -57,7 +58,8 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
     const now = new Date();
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const [newMembers, pendingPrayers, upcomingVisits] = await Promise.all([
+    const [memberTotal, newMembers, pendingPrayers, upcomingVisits] = await Promise.all([
+      db('members').where({ tenantId }).count('id as count').first().catch(() => ({ count: 0 })),
       db('members').where({ tenantId }).where('createdAt', '>=', weekAgo).count('id as count').first().catch(() => ({ count: 0 })),
       db('prayer_requests').where({ tenantId }).whereIn('status', ['open', 'praying']).count('id as count').first().catch(() => ({ count: 0 })),
       db('visitations').where({ tenantId, status: 'scheduled' }).where('scheduledDate', '>=', now).count('id as count').first().catch(() => ({ count: 0 })),
@@ -99,6 +101,7 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
     });
 
     res.json({
+      totalMembersCount: Number((memberTotal as any)?.count || 0),
       newMembersCount: Number((newMembers as any)?.count || 0),
       pendingPrayersCount: Number((pendingPrayers as any)?.count || 0),
       upcomingVisitsCount: Number((upcomingVisits as any)?.count || 0),
@@ -117,21 +120,50 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
 /* ------------------------------------------------------------------ */
 /* Member care (search, profile summary, pastoral notes)              */
 /* ------------------------------------------------------------------ */
+/**
+ * Search the church register for pastoral care.
+ *
+ * The list is paginated server-side and returns the TRUE total, so a pastor
+ * looking at 79 registered members is not shown 50 and left to believe the
+ * other 29 do not exist. Photograph bytes are never included in this list;
+ * `hasPhoto` says whether the portrait endpoint has something to serve.
+ */
 router.get('/members/search', async (req: AuthRequest, res) => {
   try {
     const tenantId = tid(req);
     const q = String(req.query.q || '').trim();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    if (q.length > 120) return res.status(400).json({ error: 'Search text is too long.' });
+    const offset = (page - 1) * limit;
+
     let query = db('members').where({ tenantId });
     if (q) {
+      const needle = q.toLowerCase();
       query = query.andWhere((b) => {
-        b.whereRaw('lower(firstName) like ?', [`%${q.toLowerCase()}%`])
-          .orWhereRaw('lower(lastName) like ?', [`%${q.toLowerCase()}%`])
-          .orWhereRaw('lower(email) like ?', [`%${q.toLowerCase()}%`])
-          .orWhere('phone', 'like', `%${q}%`);
+        b.whereRaw('lower("firstName") like ?', [`%${needle}%`])
+          .orWhereRaw('lower("lastName") like ?', [`%${needle}%`])
+          .orWhereRaw('lower(email) like ?', [`%${needle}%`])
+          .orWhere('phone', 'like', `%${q}%`)
+          .orWhere('membershipId', 'like', `%${q}%`);
       });
     }
-    const rows = await query.orderBy('firstName', 'asc').limit(50);
-    res.json({ data: rows });
+
+    const totalRow = await query.clone().clearSelect().count('id as count').first();
+    const total = Number((totalRow as any)?.count || 0);
+
+    const columns = Object.keys(await db('members').columnInfo()).filter((c) => c !== 'photo');
+    let query2 = query.select(columns);
+    const photoFlag = await memberHasPhotoSelect(db);
+    if (photoFlag) query2 = query2.select(photoFlag);
+    const rows = await query2
+      .orderBy('firstName', 'asc')
+      .orderBy('lastName', 'asc')
+      .limit(limit)
+      .offset(offset);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ data: rows, total, page, limit });
   } catch (error) {
     console.error('pastor member search error:', error);
     res.status(500).json({ error: 'Failed to search members' });
@@ -141,7 +173,13 @@ router.get('/members/search', async (req: AuthRequest, res) => {
 router.get('/members/:id/profile', async (req: AuthRequest, res) => {
   try {
     const tenantId = tid(req);
-    const member = await db('members').where({ id: req.params.id, tenantId }).first();
+    const columns = Object.keys(await db('members').columnInfo()).filter((c) => c !== 'photo');
+    const photoFlag = await memberHasPhotoSelect(db);
+    let profileQuery = db('members')
+      .where({ id: req.params.id, tenantId })
+      .select(columns);
+    if (photoFlag) profileQuery = profileQuery.select(photoFlag);
+    const member = await profileQuery.first();
     if (!member) return res.status(404).json({ error: 'Member not found' });
     const notes = await db('pastoral_notes')
       .where({ tenantId, memberId: member.id })

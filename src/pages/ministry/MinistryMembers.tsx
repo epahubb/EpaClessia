@@ -4,10 +4,11 @@ import {
   Dialog, DialogTitle, DialogContent, DialogActions, TextField,
   MenuItem, Select, FormControl, InputLabel, CircularProgress,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  Avatar, Tabs, Tab,
+  Tabs, Tab,
 } from '@mui/material';
 import { Plus, Users, ClipboardCheck } from 'lucide-react';
 import { ministryLeaderService } from '../../services/ministryLeaderService';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 interface MinistryOption {
   id: string;
@@ -16,11 +17,13 @@ interface MinistryOption {
 
 interface RosterMember {
   id: string;
+  memberId?: string | null;
   name: string;
   role: string;
   status: string;
   phone?: string;
   email?: string;
+  hasPhoto?: boolean | null;
 }
 
 interface AttendanceRecord {
@@ -204,7 +207,7 @@ const MinistryMembers: React.FC = () => {
                       <TableRow key={m.id} hover>
                         <TableCell>
                           <Stack direction="row" spacing={1.5} alignItems="center">
-                            <Avatar sx={{ width: 32, height: 32 }}>{m.name?.[0]?.toUpperCase()}</Avatar>
+                            <MemberAvatar memberId={m.memberId} firstName={m.name} hasPhoto={m.hasPhoto} size={32} />
                             <Typography fontWeight={600}>{m.name}</Typography>
                           </Stack>
                         </TableCell>

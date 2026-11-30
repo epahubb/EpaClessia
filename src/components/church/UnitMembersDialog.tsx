@@ -24,6 +24,7 @@ import {
 } from '@mui/material';
 import { UserMinus } from 'lucide-react';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../common/MemberAvatar';
 
 type UnitType = 'ministry' | 'department' | 'group';
 
@@ -38,6 +39,7 @@ type RosterRow = {
   email?: string;
   role?: string;
   joinStatus?: string;
+  hasPhoto?: boolean | null;
 };
 
 type MemberOption = { id: string; name: string; membershipId?: string; membershipStatus?: string };
@@ -207,7 +209,12 @@ export default function UnitMembersDialog({
               <TableBody>
                 {rows.map((r) => (
                   <TableRow key={r.id} hover>
-                    <TableCell>{displayName(r)}</TableCell>
+                    <TableCell>
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <MemberAvatar memberId={r.id} firstName={r.firstName} lastName={r.lastName} hasPhoto={r.hasPhoto} size={30} />
+                        <span>{displayName(r)}</span>
+                      </Stack>
+                    </TableCell>
                     <TableCell>{r.membershipId || '—'}</TableCell>
                     <TableCell>
                       <Typography variant="body2">{r.phone || '—'}</Typography>

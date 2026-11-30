@@ -57,6 +57,7 @@ export interface DirectoryEntry {
   id: string;
   name: string;
   photoUrl?: string | null;
+  hasPhoto?: boolean;
   occupation?: string | null;
   phone?: string | null;
   email?: string | null;

@@ -27,7 +27,13 @@ export async function preparePortrait(file: File, report?: (message: string) => 
     report?.('Adding white background and compressing…');
     return await compressImage(new File([foreground], 'portrait.png', { type: 'image/png' }), { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
   } catch (error) {
-    console.error('Portrait background removal failed:', error);
-    throw new Error('Could not remove the portrait background. Check your connection, try a clear single-person portrait, and retry. The original image has not been uploaded.');
+    // Background removal is a nice-to-have, not a security step. WebViews,
+    // locked-down browsers, low-memory phones and a missing/failed model
+    // download all used to reject the whole upload, so a member could not have
+    // a photo at all. Fall back to the compressed original instead: a portrait
+    // with its original background is far better than no portrait.
+    console.warn('Portrait background removal failed; using the compressed original instead.', error);
+    report?.('Background removal was unavailable; preparing the original photo…');
+    return await compressImage(file, { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
   }
 }

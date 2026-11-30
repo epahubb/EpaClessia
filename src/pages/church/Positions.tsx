@@ -7,6 +7,7 @@ import {
 import { Delete } from '@mui/icons-material';
 import CrudTable from '../../components/church/CrudTable';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 const categoryOpts = [
   { value: 'leadership', label: 'Leadership' },
@@ -239,7 +240,7 @@ const Assignments: React.FC = () => {
             )}
             {assignments.map((a: any) => (
               <TableRow key={a.id} hover>
-                <TableCell>{`${a.memberFirstName || ''} ${a.memberLastName || ''}`.trim() || a.memberId}</TableCell>
+                <TableCell><Stack direction="row" spacing={1} alignItems="center"><MemberAvatar memberId={a.memberId} firstName={a.memberFirstName} lastName={a.memberLastName} hasPhoto={a.hasPhoto} size={28}/><span>{`${a.memberFirstName || ''} ${a.memberLastName || ''}`.trim() || a.memberId}</span></Stack></TableCell>
                 <TableCell>{a.positionName || a.positionId}</TableCell>
                 <TableCell><Chip size="small" label={catLabel(a.positionCategory)} /></TableCell>
                 <TableCell>{ministryName(a.ministryId)}</TableCell>

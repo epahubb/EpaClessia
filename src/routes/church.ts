@@ -1,5 +1,6 @@
 import { financeTotals } from '../lib/financeReports';
 import { ministryRoster, ministryCounts, ministryMemberNames } from '../lib/ministryRoster';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { churchAccess } from '../middleware/churchAccess';
 import { randomUUID } from 'node:crypto';
 import { allocateMemberId, normalizeMemberId, SIX_DIGIT_MEMBER_ID } from '../lib/memberIds';
@@ -487,9 +488,12 @@ router.get('/groups/:id/members', async (req: AuthRequest, res) => {
     const group = await db('church_groups').where({ id: req.params.id, tenantId }).first();
     if (!group) return res.status(404).json({ error: 'Group not found' });
 
-    const rows = await db('members')
+    const photoFlag = await memberHasPhotoSelect(db);
+    let rosterQuery = db('members')
       .where({ tenantId, groupId: group.id })
-      .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'phone', 'email')
+      .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'phone', 'email');
+    if (photoFlag) rosterQuery = rosterQuery.select(photoFlag);
+    const rows = await rosterQuery
       .orderBy('lastName', 'asc')
       .orderBy('firstName', 'asc')
       .limit(5000);
@@ -3317,6 +3321,8 @@ router.get('/members/options', async (req: AuthRequest, res) => {
     let query = db('members')
       .where({ tenantId })
       .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'groupId', 'ministryId', 'phone', 'email');
+    const photoFlag = await memberHasPhotoSelect(db);
+    if (photoFlag) query = query.select(photoFlag);
     if (q) {
       query = query.where(function () {
         this.where('firstName', like, `%${q}%`)
@@ -5289,7 +5295,10 @@ router.get('/ministries/:id/overview', requireRole('CHURCH_ADMIN', 'PASTOR', 'SE
     const tenantId = tid(req); const ministry = await db('ministries').where({ id: req.params.id, tenantId }).first();
     if (!ministry) return res.status(404).json({ error: 'Ministry not found.' });
     const defaults = defaultAttendanceRange(); let range; try { range = attendanceDateRange(req.query.from || defaults.from, req.query.to || defaults.to); } catch (e: any) { return res.status(400).json({ error: e.message }); }
-    const members = await ministryRoster(db, tenantId, ministry.id).select('m.id','m.firstName','m.lastName','m.membershipId','m.phone','m.email','m.membershipStatus').orderBy('m.lastName').limit(2001);
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let membersQuery = ministryRoster(db, tenantId, ministry.id).select('m.id','m.firstName','m.lastName','m.membershipId','m.phone','m.email','m.membershipStatus');
+    if (photoFlag) membersQuery = membersQuery.select(photoFlag);
+    const members = await membersQuery.orderBy('m.lastName').limit(2001);
     if (members.length > 2000) return res.status(422).json({ error: 'This ministry exceeds 2,000 members. Use a member export.' });
     const [giving, expenses, events] = await Promise.all([
       db('donations').where({ tenantId, ministryId: ministry.id }).whereRaw('COALESCE("receivedAt", "createdAt") >= ?', [range.start]).whereRaw('COALESCE("receivedAt", "createdAt") < ?', [range.endExclusive]).select('id','amount','currency','purpose','status','donorName','receivedAt','createdAt').limit(10001),
@@ -5323,8 +5332,11 @@ router.get('/ministries/:id/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'SEC
     const ministry = await db('ministries').where({ id: req.params.id, tenantId }).first();
     if (!ministry) return res.status(404).json({ error: 'Ministry not found' });
 
-    const rows = await ministryRoster(db, tenantId, ministry.id)
-      .select('m.id', 'm.firstName', 'm.lastName', 'm.membershipId', 'm.membershipStatus', 'm.phone', 'm.email', 'm.ministryId')
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let rosterQuery = ministryRoster(db, tenantId, ministry.id)
+      .select('m.id', 'm.firstName', 'm.lastName', 'm.membershipId', 'm.membershipStatus', 'm.phone', 'm.email', 'm.ministryId');
+    if (photoFlag) rosterQuery = rosterQuery.select(photoFlag);
+    const rows = await rosterQuery
       .orderBy('m.lastName', 'asc')
       .orderBy('m.firstName', 'asc')
       .limit(5000);
@@ -5619,7 +5631,8 @@ registerCrud('/positions', 'church_positions', {
 /** Every position assignment in this church, with member and position names. */
 router.get('/position-assignments', async (req: AuthRequest, res) => {
   try {
-    const rows = await db('member_positions as mp')
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let assignmentQuery = db('member_positions as mp')
       .where({ 'mp.tenantId': tid(req) })
       .leftJoin('members as m', 'm.id', 'mp.memberId')
       .leftJoin('church_positions as p', 'p.id', 'mp.positionId')
@@ -5636,8 +5649,9 @@ router.get('/position-assignments', async (req: AuthRequest, res) => {
         'p.name as positionName',
         'p.category as positionCategory',
         'p.linkedRole as positionLinkedRole',
-      )
-      .orderBy('mp.createdAt', 'desc');
+      );
+    if (photoFlag) assignmentQuery = assignmentQuery.select(photoFlag);
+    const rows = await assignmentQuery.orderBy('mp.createdAt', 'desc');
     res.json({ data: rows });
   } catch {
     res.status(500).json({ error: 'Failed to load position assignments' });
@@ -6874,7 +6888,10 @@ async function computeEngagement(tenantId: string) {
   const windowStart = new Date(now.getTime() - thresholds.windowDays * 86400000);
 
   const cols = await memberColumns();
-  const members = await db('members').where({ tenantId }).select(cols);
+  const photoFlag = await memberHasPhotoSelect(db);
+  let engagementQuery = db('members').where({ tenantId }).select(cols);
+  if (photoFlag) engagementQuery = engagementQuery.select(photoFlag);
+  const members = await engagementQuery;
 
   const [totals, windowed] = await Promise.all([
     db('event_attendance')
@@ -6920,6 +6937,7 @@ async function computeEngagement(tenantId: string) {
       email: m.email,
       phone: m.phone,
       membershipStatus: m.membershipStatus,
+      hasPhoto: Boolean(m.hasPhoto),
       engagementStatus: locked ? m.engagementStatus || classified.status : classified.status,
       engagementLocked: locked,
       computedStatus: classified.status,

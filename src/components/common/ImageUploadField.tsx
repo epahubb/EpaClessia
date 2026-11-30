@@ -21,7 +21,7 @@ export default function ImageUploadField({ value, onChange, variant = 'avatar', 
     setError(''); setInfo(''); setBusy(true); onProcessingChange?.(true);
     try {
       const result = portrait ? await preparePortrait(file, setProgress) : await compressImage(file, { ...CHURCH_LOGO_OPTIONS, ...options });
-      onChange(result.dataUrl); setInfo(`Ready to save: ${result.width} × ${result.height}, ${Math.ceil(result.bytes / 1024)} KB${portrait ? ', white background' : ''}.`);
+      onChange(result.dataUrl); setInfo(`Ready to save: ${result.width} × ${result.height}, ${Math.ceil(result.bytes / 1024)} KB.`);
     } catch (err: any) { setError(err?.message || 'That image could not be processed.'); }
     finally { setBusy(false); setProgress(''); onProcessingChange?.(false); if (input.current) input.current.value = ''; }
   };
@@ -37,7 +37,7 @@ export default function ImageUploadField({ value, onChange, variant = 'avatar', 
           {portrait && <Button variant="outlined" startIcon={<CameraAltIcon />} disabled={disabled || busy} onClick={() => setCamera(true)} sx={{ minHeight: 44 }}>Open camera</Button>}
           {value && <Button color="error" disabled={disabled || busy} onClick={() => { onChange(null); setInfo(''); setError(''); }} sx={{ minHeight: 44 }}>Remove</Button>}
         </Stack>
-        <Typography variant="body2" color="text.secondary">{portrait ? 'JPG, PNG or WebP. White background; automatically compressed below 1 MB.' : 'JPG, PNG or WebP. Logo transparency is preserved.'}</Typography>
+        <Typography variant="body2" color="text.secondary">{portrait ? 'JPG, PNG or WebP. Compressed below 1 MB; background removal is attempted when your device supports it.' : 'JPG, PNG or WebP. Logo transparency is preserved.'}</Typography>
       </Stack>
     </Stack>
     {busy && <Typography role="status" variant="body2" color="text.secondary">{progress || 'Processing image…'}</Typography>}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Typography, Chip, Button, Avatar, Alert, Stack, Tooltip, IconButton, Snackbar } from '@mui/material';
+import { Box, Typography, Chip, Button, Alert, Stack, Tooltip, IconButton, Snackbar } from '@mui/material';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import KeyIcon from '@mui/icons-material/VpnKey';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -7,7 +7,7 @@ import CrudTable, { CrudField } from '../../components/church/CrudTable';
 import MemberImportModal from '../../components/church/MemberImportModal';
 import MemberDetailsDialog from '../../components/church/MemberDetailsDialog';
 import MemberPortalAccessDialog from '../../components/church/MemberPortalAccessDialog';
-import useAuthedImage from '../../hooks/useAuthedImage';
+import MemberAvatar from '../../components/common/MemberAvatar';
 import churchApi from '../../services/churchApi';
 import usePortalProfile from '../../hooks/usePortalProfile';
 import {
@@ -46,18 +46,9 @@ const isActiveFlag = (value: unknown): boolean => {
 
 /**
  * Member photos live behind an authenticated endpoint, so they are fetched with
- * the auth client rather than set directly as an <img> source. The list only
- * requests a photo for members who actually have one (`hasPhoto`), and the
- * endpoint sends caching headers so re-renders do not refetch.
+ * the auth client rather than set directly as an <img> source. The shared
+ * MemberAvatar does that and falls back to an initial when no photo exists.
  */
-const MemberAvatar: React.FC<{ row: any }> = ({ row }) => {
-  const { url } = useAuthedImage(row?.hasPhoto ? `/church/members/${row.id}/photo` : null);
-  return (
-    <Avatar src={url || undefined} sx={{ width: 32, height: 32, fontSize: 14 }}>
-      {(row?.firstName || '?').charAt(0).toUpperCase()}
-    </Avatar>
-  );
-};
 
 /**
  * Engagement is calculated from attendance (see Engagement & Follow-up), so it
@@ -507,7 +498,7 @@ export const MemberList: React.FC = () => {
   ];
 
   const columns = [
-    { key: 'photo', label: '', render: (r: any) => <MemberAvatar row={r} /> },
+    { key: 'photo', label: '', render: (r: any) => <MemberAvatar memberId={r.id} firstName={r.firstName} lastName={r.lastName} hasPhoto={r.hasPhoto} photoUrl={r.photoUrl} size={32} /> },
     { key: 'name', label: 'Name', render: (r: any) => `${r.firstName || ''} ${r.lastName || ''}`.trim() || '—' },
     { key: 'membershipId', label: 'Member ID' },
     { key: 'email', label: 'Email' },

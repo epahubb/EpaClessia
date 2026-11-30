@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import db from '../lib/db';
 import { ministryCounts } from '../lib/ministryRoster';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { groupWithMeetingDays } from '../lib/groupMeetingDays';
 import { toDataUrl } from '../lib/images';
 const router = Router();
@@ -59,7 +60,49 @@ router.put('/directory/preferences', handle(async (req: any, res: any) => {
   res.json(preferences({ ...member, ...updates }));
 }));
 router.get('/directory', handle(async (req: any, res: any) => {
-  const rows = await db('members').where({ tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }).select('id','firstName','lastName','photoUrl','occupation','phone','email','directoryShowPhone','directoryShowEmail').orderBy('lastName').limit(1000);
-  res.json({ data: rows.map(m => ({ id: m.id, name: [m.firstName,m.lastName].join(' '), photoUrl: m.photoUrl, occupation: m.occupation, phone: m.directoryShowPhone ? m.phone : null, email: m.directoryShowEmail ? m.email : null })) });
+  const photoFlag = await memberHasPhotoSelect(db);
+  let query = db('members').where({ tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }).select('id','firstName','lastName','photoUrl','occupation','phone','email','directoryShowPhone','directoryShowEmail');
+  if (photoFlag) query = query.select(photoFlag);
+  const rows = await query.orderBy('lastName').limit(1000);
+  res.json({ data: rows.map(m => ({ id: m.id, name: [m.firstName,m.lastName].join(' '), photoUrl: m.photoUrl, hasPhoto: Boolean(m.hasPhoto), occupation: m.occupation, phone: m.directoryShowPhone ? m.phone : null, email: m.directoryShowEmail ? m.email : null })) });
+}));
+/**
+ * A directory photo, visible only to signed-in members of the same church and
+ * only for a member who has opted into the directory. This is the member-safe
+ * counterpart of the church administration photo endpoint, which a MEMBER
+ * account cannot reach.
+ */
+router.get('/directory/:id/photo', handle(async (req: any, res: any) => {
+  const row = await db('members')
+    .where({ id: req.params.id, tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' })
+    .select('photo', 'photoMimeType', 'photoUpdatedAt')
+    .first();
+  if (!row?.photo) return res.status(404).json({ error: 'This member has no directory photo' });
+  res.setHeader('Content-Type', row.photoMimeType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.end(Buffer.from(row.photo));
+}));
+/**
+ * A family member's portrait, for the member portal's "My family" list.
+ * Access is limited to the signed-in member, someone in the same household, or
+ * a member who has opted into the public directory.
+ */
+router.get('/members/:id/photo', handle(async (req: any, res: any) => {
+  const { tenantId, member: me } = context(req);
+  if (!me) return res.status(403).json({ error: 'Your member profile is not linked yet.' });
+  const row = await db('members')
+    .where({ id: req.params.id, tenantId })
+    .select('id', 'familyId', 'photo', 'photoMimeType', 'directoryOptIn', 'membershipStatus')
+    .first();
+  if (!row?.photo) return res.status(404).json({ error: 'This member has no photo' });
+  const samePerson = String(row.id) === String(me.id);
+  const sameHousehold = Boolean(me.familyId) && String(row.familyId || '') === String(me.familyId);
+  const listed = Boolean(row.directoryOptIn) && row.membershipStatus === 'active';
+  if (!samePerson && !sameHousehold && !listed) {
+    return res.status(403).json({ error: 'You cannot view this member photograph.' });
+  }
+  res.setHeader('Content-Type', row.photoMimeType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.end(Buffer.from(row.photo));
 }));
 export default router;

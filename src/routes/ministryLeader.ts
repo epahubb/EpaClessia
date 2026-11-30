@@ -1,5 +1,6 @@
 import { Router, Response, NextFunction } from 'express';
 import db from '../lib/db';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { AuthRequest } from '../middleware/auth';
 
 /**
@@ -203,9 +204,16 @@ router.get('/ministries/:id/members', async (req: AuthRequest, res) => {
   try {
     const ministry = await requireMinistry(req, res, req.params.id);
     if (!ministry) return;
-    const members = await db('ministry_members')
-      .where({ tenantId: tid(req), ministryId: req.params.id })
-      .orderBy('name', 'asc')
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let rosterQuery = db('ministry_members as mm')
+      .leftJoin('members as m', function () {
+        this.on('m.id', '=', 'mm.memberId').andOn('m.tenantId', '=', 'mm.tenantId');
+      })
+      .where({ 'mm.tenantId': tid(req), 'mm.ministryId': req.params.id })
+      .select('mm.*');
+    if (photoFlag) rosterQuery = rosterQuery.select(photoFlag);
+    const members = await rosterQuery
+      .orderBy('mm.name', 'asc')
       .catch(() => []);
     res.json(members);
   } catch (error) {

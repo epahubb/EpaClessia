@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import {
-  Alert, Avatar, Box, Chip, CircularProgress, Dialog, DialogContent, DialogTitle,
+  Alert, Box, Chip, CircularProgress, Dialog, DialogContent, DialogTitle,
   Divider, IconButton, Paper, Stack, Tooltip, Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import useAuthedImage from '../../hooks/useAuthedImage';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../common/MemberAvatar';
 import MemberAttendanceSection from './MemberAttendanceSection';
 
 type Props = { row: any };
@@ -44,7 +44,6 @@ const PersonChip: React.FC<{ person: any; suffix?: string }> = ({ person, suffix
 const DetailsBody: React.FC<{ data: any }> = ({ data }) => {
   const member = data.member || {};
   const c = data.connections || {};
-  const { url: photoUrl } = useAuthedImage(member.hasPhoto ? `/church/members/${member.id}/photo` : null);
   const declaredChildren = Array.isArray(member.children) ? member.children : [];
   const education = Array.isArray(member.education) ? member.education : [];
   const medical = member.medical || {};
@@ -53,9 +52,14 @@ const DetailsBody: React.FC<{ data: any }> = ({ data }) => {
   return (
     <Stack spacing={2}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ xs: 'flex-start', sm: 'center' }}>
-        <Avatar src={photoUrl || undefined} sx={{ width: 76, height: 76, fontSize: 30 }}>
-          {(member.firstName || '?').charAt(0).toUpperCase()}
-        </Avatar>
+        <MemberAvatar
+          memberId={member.id}
+          firstName={member.firstName}
+          lastName={member.lastName}
+          hasPhoto={member.hasPhoto}
+          photoUrl={member.photoUrl}
+          size={76}
+        />
         <Box sx={{ flex: 1 }}>
           <Typography variant="h5" fontWeight={750}>{nameOf(member)}</Typography>
           <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 0.75 }}>

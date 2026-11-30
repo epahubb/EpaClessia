@@ -9,7 +9,6 @@ import {
   List,
   ListItemButton,
   ListItemAvatar,
-  Avatar,
   ListItemText,
   CircularProgress,
   Stack,
@@ -19,8 +18,9 @@ import {
   Snackbar,
   Alert,
 } from '@mui/material';
-import { Search, Heart, Send, User } from 'lucide-react';
+import { Search, Heart, Send, User, ChevronLeft, ChevronRight } from 'lucide-react';
 import { pastorService } from '../../services/pastorService';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
 
@@ -31,6 +31,8 @@ interface MemberRow {
   email: string | null;
   phone: string | null;
   membershipStatus: string | null;
+  membershipId?: string | null;
+  hasPhoto?: boolean | null;
 }
 
 interface Note {
@@ -44,6 +46,9 @@ export default function PastorMemberCare() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberRow[]>([]);
   const [searching, setSearching] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize] = useState(50);
   const [selected, setSelected] = useState<MemberRow | null>(null);
   const [profile, setProfile] = useState<any>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
@@ -54,11 +59,13 @@ export default function PastorMemberCare() {
   const notify = (message: string, severity: Toast['severity'] = 'success') =>
     setToast({ open: true, message, severity });
 
-  const runSearch = async () => {
+  const runSearch = async (nextPage = 1) => {
     setSearching(true);
     try {
-      const res = await pastorService.searchMembers(query);
+      const res = await pastorService.searchMembers(query, { page: nextPage, limit: pageSize });
       setResults(res.data || []);
+      setTotal(Number(res.total || 0));
+      setPage(nextPage);
     } catch (e: any) {
       notify(e?.message || 'Search failed', 'error');
     } finally {
@@ -68,7 +75,7 @@ export default function PastorMemberCare() {
 
   // Load an initial list on mount.
   useEffect(() => {
-    runSearch();
+    runSearch(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -130,6 +137,9 @@ export default function PastorMemberCare() {
                 ),
               }}
             />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
+              {query.trim() ? `${total} member${total === 1 ? '' : 's'} match your search` : `${total} registered member${total === 1 ? '' : 's'}`}
+            </Typography>
             <Box sx={{ mt: 1, minHeight: 300 }}>
               {searching ? (
                 <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
@@ -140,16 +150,45 @@ export default function PastorMemberCare() {
                   No members found.
                 </Typography>
               ) : (
-                <List dense>
-                  {results.map((m) => (
-                    <ListItemButton key={m.id} selected={selected?.id === m.id} onClick={() => selectMember(m)}>
-                      <ListItemAvatar>
-                        <Avatar>{(m.firstName || '?').charAt(0)}</Avatar>
-                      </ListItemAvatar>
-                      <ListItemText primary={`${m.firstName} ${m.lastName}`} secondary={m.phone || m.email || ''} />
-                    </ListItemButton>
-                  ))}
-                </List>
+                <>
+                  <List dense>
+                    {results.map((m) => (
+                      <ListItemButton key={m.id} selected={selected?.id === m.id} onClick={() => selectMember(m)}>
+                        <ListItemAvatar>
+                          <MemberAvatar
+                            memberId={m.id}
+                            firstName={m.firstName}
+                            lastName={m.lastName}
+                            hasPhoto={m.hasPhoto}
+                            size={40}
+                          />
+                        </ListItemAvatar>
+                        <ListItemText primary={`${m.firstName} ${m.lastName}`.trim()} secondary={m.membershipId ? `${m.membershipId} · ${m.phone || m.email || ''}` : (m.phone || m.email || '')} />
+                      </ListItemButton>
+                    ))}
+                  </List>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 1, py: 1 }}>
+                    <Button
+                      size="small"
+                      startIcon={<ChevronLeft size={16} />}
+                      disabled={page <= 1 || searching}
+                      onClick={() => runSearch(page - 1)}
+                    >
+                      Previous
+                    </Button>
+                    <Typography variant="caption" color="text.secondary">
+                      Page {page} of {Math.max(1, Math.ceil(total / pageSize))}
+                    </Typography>
+                    <Button
+                      size="small"
+                      endIcon={<ChevronRight size={16} />}
+                      disabled={page >= Math.ceil(total / pageSize) || searching}
+                      onClick={() => runSearch(page + 1)}
+                    >
+                      Next
+                    </Button>
+                  </Stack>
+                </>
               )}
             </Box>
           </Paper>
@@ -174,7 +213,13 @@ export default function PastorMemberCare() {
             <Stack spacing={3}>
               <Paper sx={{ p: 3 }}>
                 <Stack direction="row" spacing={2} alignItems="center">
-                  <Avatar sx={{ width: 56, height: 56 }}>{(selected.firstName || '?').charAt(0)}</Avatar>
+                  <MemberAvatar
+                    memberId={selected.id}
+                    firstName={selected.firstName}
+                    lastName={selected.lastName}
+                    hasPhoto={(profile?.member?.hasPhoto ?? selected.hasPhoto) as boolean | undefined}
+                    size={56}
+                  />
                   <Box>
                     <Typography variant="h6" fontWeight={700}>
                       {selected.firstName} {selected.lastName}
