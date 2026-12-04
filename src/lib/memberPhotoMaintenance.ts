@@ -13,19 +13,22 @@ export async function normalizeStoredMemberPhotos(db: Knex): Promise<void> {
   if (!(await db.schema.hasTable('members'))) return;
   const columns = await db('members').columnInfo().catch(() => ({} as Record<string, unknown>));
   if (!Object.prototype.hasOwnProperty.call(columns, 'photo')) return;
+  const hasMime = Object.prototype.hasOwnProperty.call(columns, 'photoMimeType');
+  const hasUpdated = Object.prototype.hasOwnProperty.call(columns, 'photoUpdatedAt');
 
   const client = db.client.config.client;
   const lengthExpression = client === 'pg' ? 'octet_length(photo)' : 'length(photo)';
-  const candidates = await db('members')
+  let candidateQuery = db('members')
     .whereNotNull('photo')
-    .select('id', 'photoMimeType')
-    .select(db.raw(`${lengthExpression} as bytes`))
-    .catch(() => [] as any[]);
+    .select('id')
+    .select(db.raw(`${lengthExpression} as bytes`));
+  if (hasMime) candidateQuery = candidateQuery.select('photoMimeType');
+  const candidates = await candidateQuery.catch(() => [] as any[]);
 
   let changed = 0;
   for (const row of candidates as any[]) {
     const bytes = Number(row.bytes) || 0;
-    const mime = String(row.photoMimeType || '').toLowerCase();
+    const mime = hasMime ? String(row.photoMimeType || '').toLowerCase() : '';
     if (bytes > 0 && bytes <= MAX_PROFILE_PHOTO_BYTES && mime === 'image/jpeg') continue;
 
     try {
@@ -33,11 +36,10 @@ export async function normalizeStoredMemberPhotos(db: Knex): Promise<void> {
       if (!stored?.photo) continue;
       const source = Buffer.isBuffer(stored.photo) ? stored.photo : Buffer.from(stored.photo);
       const normalized = await normalizePortraitBuffer(source);
-      await db('members').where({ id: row.id }).update({
-        photo: normalized.buffer,
-        photoMimeType: normalized.mimeType,
-        photoUpdatedAt: new Date(),
-      });
+      const updates: any = { photo: normalized.buffer };
+      if (hasMime) updates.photoMimeType = normalized.mimeType;
+      if (hasUpdated) updates.photoUpdatedAt = new Date();
+      await db('members').where({ id: row.id }).update(updates);
       changed += 1;
     } catch (error) {
       // One unreadable legacy image must not stop the application booting.
