@@ -1,6 +1,6 @@
 import { compressImage, PROFILE_PHOTO_OPTIONS, type CompressResult } from './imageCompress';
 
-export const MAX_PROFILE_PHOTO_BYTES = 999999;
+export const MAX_PROFILE_PHOTO_BYTES = 500 * 1024;
 /** Segmentation happens locally; only the final white-background JPEG is uploaded. */
 export async function preparePortrait(file: File, report?: (message: string) => void): Promise<CompressResult> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPG, PNG or WebP portrait.');
@@ -27,13 +27,27 @@ export async function preparePortrait(file: File, report?: (message: string) => 
     report?.('Adding white background and compressing…');
     return await compressImage(new File([foreground], 'portrait.png', { type: 'image/png' }), { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
   } catch (error) {
-    // Background removal is a nice-to-have, not a security step. WebViews,
-    // locked-down browsers, low-memory phones and a missing/failed model
-    // download all used to reject the whole upload, so a member could not have
-    // a photo at all. Fall back to the compressed original instead: a portrait
-    // with its original background is far better than no portrait.
-    console.warn('Portrait background removal failed; using the compressed original instead.', error);
-    report?.('Background removal was unavailable; preparing the original photo…');
-    return await compressImage(file, { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
+    // The worker can be unavailable in a WebView or a restricted browser even
+    // though the model itself is fine. Try the same segmentation on the page
+    // thread once; only if that also fails do we keep the original background.
+    try {
+      report?.('Retrying background removal in the page…');
+      const { removeBackground } = await import('@imgly/background-removal');
+      const foreground = await removeBackground(inputBlob, {
+        publicPath: new URL('/portrait-model/', window.location.origin).href,
+        model: 'isnet_quint8',
+        device: 'cpu',
+        output: { format: 'image/png' },
+        progress: (key, current, total) => report?.(
+          `${key.startsWith('compute') ? 'Removing portrait background' : 'Preparing background-removal model'}… ${Math.min(100, Math.round((current / Math.max(1, total)) * 100))}%`,
+        ),
+      });
+      report?.('Adding white background and compressing…');
+      return await compressImage(new File([foreground], 'portrait.png', { type: 'image/png' }), { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
+    } catch (secondError) {
+      console.warn('Portrait background removal failed in the worker and on the page; using the compressed original instead.', error, secondError);
+      report?.('Background removal was unavailable; preparing the original photo…');
+      return await compressImage(file, { ...PROFILE_PHOTO_OPTIONS, maxBytes: MAX_PROFILE_PHOTO_BYTES });
+    }
   }
 }

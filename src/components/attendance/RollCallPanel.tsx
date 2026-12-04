@@ -6,6 +6,7 @@ import {
 } from '@mui/material';
 import { Save, Search, Users } from 'lucide-react';
 import { churchApi } from '../../services/churchApi';
+import MemberAvatar from '../common/MemberAvatar';
 
 interface RollCallPanelProps {
   eventId: string;
@@ -22,6 +23,7 @@ interface Entry {
   lastName?: string | null;
   membershipId?: string | null;
   groupName?: string | null;
+  hasPhoto?: boolean | null;
   present: Mark;
   method?: string | null;
   recordedAt?: string | null;
@@ -182,6 +184,7 @@ export const RollCallPanel: React.FC<RollCallPanelProps> = ({ eventId }) => {
               <TableHead>
                 <TableRow>
                   <TableCell sx={{ fontWeight: 700 }}>Member</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Member ID</TableCell>
                   <TableCell sx={{ fontWeight: 700 }}>Group</TableCell>
                   <TableCell sx={{ fontWeight: 700 }}>Recorded</TableCell>
                   <TableCell sx={{ fontWeight: 700 }} align="right">Attendance</TableCell>
@@ -192,7 +195,19 @@ export const RollCallPanel: React.FC<RollCallPanelProps> = ({ eventId }) => {
                   const mark = markOf(e);
                   return (
                     <TableRow key={e.memberId} hover>
-                      <TableCell>{displayName(e)}</TableCell>
+                      <TableCell>
+                        <Stack direction="row" spacing={1.25} alignItems="center">
+                          <MemberAvatar
+                            memberId={e.memberId}
+                            firstName={e.firstName || e.name}
+                            lastName={e.lastName}
+                            hasPhoto={e.hasPhoto}
+                            size={32}
+                          />
+                          <span>{displayName(e)}</span>
+                        </Stack>
+                      </TableCell>
+                      <TableCell>{e.membershipId || '—'}</TableCell>
                       <TableCell>
                         {e.groupName
                           ? <Chip size="small" variant="outlined" label={e.groupName} />

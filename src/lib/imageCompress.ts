@@ -34,7 +34,7 @@ const DEFAULTS: Required<CompressOptions> = {
 
 /** Presets so callers do not have to think about dimensions. */
 export const PROFILE_PHOTO_OPTIONS: CompressOptions = {
-  maxBytes: 999999,
+  maxBytes: 500 * 1024,
   maxDimension: 512,
   mimeType: 'image/jpeg',
   quality: 0.85,
@@ -165,8 +165,9 @@ export async function compressImage(
 
   if (blob.size > opts.maxBytes) {
     const kb = Math.round(blob.size / 1024);
+    const ceiling = Math.round(opts.maxBytes / 1024);
     throw new Error(
-      `Could not compress this image below 1MB (best was ${kb}KB). Please try a simpler or smaller image.`,
+      `Could not compress this image below ${ceiling}KB (best was ${kb}KB). Please try a simpler or smaller image.`,
     );
   }
 

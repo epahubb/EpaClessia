@@ -6426,8 +6426,12 @@ router.get('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req:
     const event = await db('events').where({ id: req.params.id, tenantId }).first();
     if (!event) return res.status(404).json({ error: 'Event not found' });
 
+    const photoFlag = await memberHasPhotoSelect(db);
+    const memberQuery = rollCallMembersQuery(tenantId);
+    if (photoFlag) memberQuery.select(photoFlag.expression);
+
     const [members, rows] = await Promise.all([
-      rollCallMembersQuery(tenantId),
+      memberQuery,
       db('event_attendance').where({ tenantId, eventId: event.id }),
     ]);
 

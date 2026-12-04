@@ -1,5 +1,6 @@
 import { migrateOperations } from './operationsMigration';
 import { migrateMemberIds } from './memberIds';
+import { normalizeStoredMemberPhotos } from './memberPhotoMaintenance';
 import type { Knex } from 'knex';
 
 /**
@@ -696,6 +697,7 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
     console.log('Table "minutes" created.');
   }
 
+  await normalizeStoredMemberPhotos(db);
   await migrateMemberIds(db);
   await migrateOperations(db);
 }

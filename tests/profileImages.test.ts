@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { decodeProfileImageDataUrl, MAX_PROFILE_PHOTO_BYTES } from '../src/lib/profileImages';
-test('server compresses an oversized photo to JPEG below one MB and 512px', async () => {
+test('server compresses an oversized photo to JPEG below 500 KB and 512px', async () => {
   const raw = Buffer.alloc(1800 * 1800 * 3);
   for (let i=0; i<raw.length; i++) raw[i] = (i * 73 + Math.floor(i / 11)) % 256;
   const source = await sharp(raw, { raw: { width: 1800, height: 1800, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
