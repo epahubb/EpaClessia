@@ -1,6 +1,7 @@
 import { financeTotals } from '../lib/financeReports';
-import { ministryRoster, ministryCounts, ministryMemberNames } from '../lib/ministryRoster';
+import { ministryRoster, ministryCounts, ministryMemberNames, ministryMemberPreviews } from '../lib/ministryRoster';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
+import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import { churchAccess } from '../middleware/churchAccess';
 import { randomUUID } from 'node:crypto';
 import { allocateMemberId, normalizeMemberId, SIX_DIGIT_MEMBER_ID } from '../lib/memberIds';
@@ -271,10 +272,14 @@ router.get('/groups', async (req: AuthRequest, res) => {
     // one without opening each in turn. The names travel with the count so the
     // table can show who is actually in each group instead of an unexplained
     // number.
-    const members = await db('members')
-      .where({ tenantId })
-      .whereNotNull('groupId')
-      .select('id', 'firstName', 'lastName', 'groupId');
+    const softDelete = await memberSupportsSoftDelete(db);
+    const groupPhotoFlag = await memberHasPhotoSelect(db);
+    let groupMemberQuery = excludeDeletedMembers(
+      db('members').where({ tenantId }).whereNotNull('groupId').select('id', 'firstName', 'lastName', 'groupId'),
+      softDelete,
+    );
+    if (groupPhotoFlag) groupMemberQuery = groupMemberQuery.select(groupPhotoFlag.expression);
+    const members = await groupMemberQuery;
     const byGroup = new Map<string, any[]>();
     for (const m of members as any[]) {
       const key = String(m.groupId);
@@ -289,6 +294,7 @@ router.get('/groups', async (req: AuthRequest, res) => {
           ...groupWithMeetingDays(g),
           memberCount: roster.length,
           memberNames: roster.map((m) => memberLabel(m)),
+          memberPreviews: roster.slice(0, 3).map((m) => ({ id: m.id, name: memberLabel(m), hasPhoto: Boolean(m.hasPhoto) })),
         };
       }),
     });
@@ -458,9 +464,10 @@ router.delete('/groups/:id', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: 
     const group = await db('church_groups').where({ id: req.params.id, tenantId }).first();
     if (!group) return res.status(404).json({ error: 'Group not found' });
 
-    const [{ total } = { total: 0 }] = (await db('members')
-      .where({ tenantId, groupId: group.id })
-      .count({ total: '*' })) as any[];
+    const [{ total } = { total: 0 }] = (await excludeDeletedMembers(
+      db('members').where({ tenantId, groupId: group.id }).count({ total: '*' }),
+      await memberSupportsSoftDelete(db),
+    )) as any[];
     const held = Number(total) || 0;
     if (held > 0) {
       // Deleting would quietly empty the group column for real people. Say so
@@ -489,9 +496,12 @@ router.get('/groups/:id/members', async (req: AuthRequest, res) => {
     if (!group) return res.status(404).json({ error: 'Group not found' });
 
     const photoFlag = await memberHasPhotoSelect(db);
-    let rosterQuery = db('members')
-      .where({ tenantId, groupId: group.id })
-      .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'phone', 'email');
+    let rosterQuery = excludeDeletedMembers(
+      db('members')
+        .where({ tenantId, groupId: group.id })
+        .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'phone', 'email'),
+      await memberSupportsSoftDelete(db),
+    );
     if (photoFlag) rosterQuery = rosterQuery.select(photoFlag.expression);
     const rows = await rosterQuery
       .orderBy('lastName', 'asc')
@@ -529,7 +539,7 @@ router.post('/groups/:id/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECRET
     if (!ids.length) return res.status(400).json({ error: 'Choose at least one member to add.' });
     if (ids.length > 500) return res.status(400).json({ error: 'Add at most 500 members at a time.' });
 
-    const members = await db('members').where({ tenantId }).whereIn('id', ids).select('id');
+    const members = await excludeDeletedMembers(db('members').where({ tenantId }).whereIn('id', ids).select('id'), await memberSupportsSoftDelete(db));
     if (members.length !== ids.length) {
       return res.status(400).json({ error: 'One or more chosen members are not in this church.' });
     }
@@ -557,7 +567,7 @@ router.delete('/groups/:id/members/:memberId', requireRole('CHURCH_ADMIN', 'PAST
     const group = await db('church_groups').where({ id: req.params.id, tenantId }).first();
     if (!group) return res.status(404).json({ error: 'Group not found' });
 
-    const member = await db('members').where({ id: req.params.memberId, tenantId, groupId: group.id }).first();
+    const member = await excludeDeletedMembers(db('members').where({ id: req.params.memberId, tenantId, groupId: group.id }), await memberSupportsSoftDelete(db)).first();
     if (!member) return res.status(404).json({ error: 'That member is not in this group.' });
 
     await db('members').where({ id: member.id, tenantId }).update({ groupId: null, groupName: null });
@@ -615,13 +625,19 @@ async function loadUnit(tenantId: string, unitType: string, unitId: string): Pro
  * must still be counted in that period's figures.
  */
 async function unitMemberIds(tenantId: string, unit: any): Promise<string[]> {
+  const supported = await memberSupportsSoftDelete(db);
   if (unit.unitType === 'group') {
-    const rows = await db('members').where({ tenantId, groupId: unit.id }).select('id');
+    const rows = await excludeDeletedMembers(
+      db('members').where({ tenantId, groupId: unit.id }).select('id'),
+      supported,
+    );
     return rows.map((r: any) => r.id);
   }
-  const rows = await db('ministry_members')
-    .where({ tenantId, ministryId: unit.id })
-    .select('memberId');
+  let roster = db('ministry_members').where({ tenantId, ministryId: unit.id }).select('memberId');
+  if (supported) {
+    roster = roster.whereNotIn('memberId', db('members').where({ tenantId }).whereNotNull('deletedAt').select('id'));
+  }
+  const rows = await roster;
   return rows.map((r: any) => r.memberId).filter(Boolean);
 }
 
@@ -644,13 +660,14 @@ async function membersWithMilestone(
   extraColumns: string[] = [],
 ): Promise<any[]> {
   if (!memberIds.length) return [];
-  return db('members')
+  const query = db('members')
     .where({ tenantId })
     .whereIn('id', memberIds)
     .whereNotNull(column)
     .whereBetween(column, [from, to])
     .select('id', 'firstName', 'lastName', 'membershipId', column, ...extraColumns)
     .orderBy(column, 'desc');
+  return excludeDeletedMembers(query, await memberSupportsSoftDelete(db));
 }
 
 /**
@@ -765,7 +782,7 @@ async function soulsWonBy(
   to: Date,
 ): Promise<any[]> {
   if (!memberIds.length) return [];
-  return db('members')
+  return excludeDeletedMembers(db('members')
     .where({ tenantId })
     // The figure follows the member who did the winning, not the unit the
     // convert happened to join -- which is what makes it different from "new
@@ -774,7 +791,7 @@ async function soulsWonBy(
     .whereNotNull('convertDate')
     .whereBetween('convertDate', [from, to])
     .select('id', 'firstName', 'lastName', 'membershipId', 'convertDate', 'wonByName')
-    .orderBy('convertDate', 'desc');
+    .orderBy('convertDate', 'desc'), await memberSupportsSoftDelete(db));
 }
 
 /**
@@ -782,23 +799,24 @@ async function soulsWonBy(
  */
 async function standingFigures(tenantId: string, unit: any): Promise<Record<string, number>> {
   const figures: Record<string, number> = {};
+  const supported = await memberSupportsSoftDelete(db);
 
   if (unit.unitType === 'group') {
-    const [{ count: total } = { count: 0 }] = await db('members')
+    const [{ count: total } = { count: 0 }] = await excludeDeletedMembers(db('members')
       .where({ tenantId, groupId: unit.id })
       .whereNotIn('membershipStatus', ['deceased', 'transferred'])
-      .count({ count: '*' });
+      .count({ count: '*' }), supported);
     figures.totalMembership = Number(total) || 0;
 
     // A group's officer is its leader, where one is named.
     figures.officers = unit.leaderId || unit.leaderName ? 1 : 0;
 
-    const [{ count: holders } = { count: 0 }] = await db('members')
+    const [{ count: holders } = { count: 0 }] = await excludeDeletedMembers(db('members')
       .where({ tenantId, groupId: unit.id })
       .whereNotIn('membershipStatus', ['deceased', 'transferred'])
       .whereNotNull('office')
       .whereNot({ office: '' })
-      .count({ count: '*' });
+      .count({ count: '*' }), supported);
     figures.otherOfficeHolders = Math.max(0, (Number(holders) || 0) - figures.officers);
     return figures;
   }
@@ -817,12 +835,12 @@ async function standingFigures(tenantId: string, unit: any): Promise<Record<stri
 
   const ids = roster.map((r: any) => r.memberId).filter(Boolean);
   if (ids.length) {
-    const [{ count: holders } = { count: 0 }] = await db('members')
+    const [{ count: holders } = { count: 0 }] = await excludeDeletedMembers(db('members')
       .where({ tenantId })
       .whereIn('id', ids)
       .whereNotNull('office')
       .whereNot({ office: '' })
-      .count({ count: '*' });
+      .count({ count: '*' }), supported);
     // Church offices held by members of the unit, over and above the unit's own
     // officers.
     figures.otherOfficeHolders = Math.max(0, (Number(holders) || 0) - figures.officers);
@@ -1238,6 +1256,21 @@ router.get('/units/:unitType/:unitId/statistics/records/:metric', async (req: Au
         `${r.title} ${r.detail || ''} ${r.origin}`.toLowerCase().includes(search));
     }
 
+    // Pictures for the people behind the numbers, in one query rather than one
+    // image request per row.
+    const recordMemberIds = [...new Set(records.map((r: any) => r.memberId).filter(Boolean).map(String))];
+    if (recordMemberIds.length) {
+      const photoFlag = await memberHasPhotoSelect(db);
+      if (photoFlag) {
+        const people = await db('members')
+          .where({ tenantId: tenantId! })
+          .whereIn('id', recordMemberIds)
+          .select('id', photoFlag.expression);
+        const photoById = new Map((people as any[]).map((p) => [String(p.id), Boolean(p.hasPhoto)]));
+        records = records.map((r: any) => ({ ...r, hasPhoto: r.memberId ? Boolean(photoById.get(String(r.memberId))) : false }));
+      }
+    }
+
     res.json({
       metric: def,
       period: { from: period.from, to: period.to },
@@ -1288,8 +1321,17 @@ router.get('/visits', async (req: AuthRequest, res) => {
           .orWhereILike('purpose', `%${search}%`));
     }
 
-    const rows = await q.orderBy('visitDate', 'desc').limit(500);
-    res.json({ data: rows });
+    const rows = await excludeDeletedMembers(q.orderBy('visitDate', 'desc').limit(500), await memberSupportsSoftDelete(db));
+    const memberIds = [...new Set((rows as any[]).map((r) => r.memberId).filter(Boolean).map(String))];
+    let hasPhotoById = new Map<string, boolean>();
+    if (memberIds.length) {
+      const photoFlag = await memberHasPhotoSelect(db);
+      if (photoFlag) {
+        const people = await db('members').where({ tenantId }).whereIn('id', memberIds).select('id', photoFlag.expression);
+        hasPhotoById = new Map((people as any[]).map((p) => [String(p.id), Boolean(p.hasPhoto)]));
+      }
+    }
+    res.json({ data: (rows as any[]).map((r) => ({ ...r, hasPhoto: r.memberId ? Boolean(hasPhotoById.get(String(r.memberId))) : false })) });
   } catch (error) {
     console.error('GET /visits error:', error);
     res.status(500).json({ error: 'Failed to load the visitation log' });
@@ -1476,7 +1518,7 @@ async function milestoneRows(
   const q = db('members').where({ tenantId }).whereNotNull(dateField);
   if (from) q.where(dateField, '>=', from);
   if (to) q.where(dateField, '<=', to);
-  return q.orderBy(dateField, 'desc').limit(1000);
+  return excludeDeletedMembers(q.orderBy(dateField, 'desc').limit(1000), await memberSupportsSoftDelete(db));
 }
 
 /**
@@ -1553,7 +1595,20 @@ async function readRegister(
 ): Promise<RegisterEntry[]> {
   const withCounts = async (entries: RegisterEntry[]): Promise<RegisterEntry[]> => {
     const counts = await documentCounts(tenantId, key, entries.map((e) => e.id));
-    return entries.map((e) => ({ ...e, documentCount: counts.get(e.id) || 0 }));
+    const memberIds = [...new Set(entries.map((e: any) => e.memberId).filter(Boolean).map(String))];
+    const photoById = new Map<string, boolean>();
+    if (memberIds.length) {
+      const photoFlag = await memberHasPhotoSelect(db);
+      if (photoFlag) {
+        const people = await db('members').where({ tenantId }).whereIn('id', memberIds).select('id', photoFlag.expression);
+        for (const person of people as any[]) photoById.set(String(person.id), Boolean(person.hasPhoto));
+      }
+    }
+    return entries.map((e: any) => ({
+      ...e,
+      documentCount: counts.get(e.id) || 0,
+      hasPhoto: e.memberId ? Boolean(photoById.get(String(e.memberId))) : false,
+    }));
   };
 
   if (key === 'converts') {
@@ -3318,9 +3373,9 @@ router.get('/members/options', async (req: AuthRequest, res) => {
 
     const client = db.client.config.client;
     const like = client === 'pg' ? 'ilike' : 'like';
-    let query = db('members')
+    let query = excludeDeletedMembers(db('members')
       .where({ tenantId })
-      .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'groupId', 'ministryId', 'phone', 'email');
+      .select('id', 'firstName', 'lastName', 'membershipId', 'membershipStatus', 'groupId', 'ministryId', 'phone', 'email'), await memberSupportsSoftDelete(db));
     const photoFlag = await memberHasPhotoSelect(db);
     if (photoFlag) query = query.select(photoFlag.expression);
     if (q) {
@@ -3356,7 +3411,7 @@ router.get('/members', async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Invalid member search or sort.' });
     res.set('Cache-Control', 'no-store');
     const offset = (pageNumber - 1) * pageLimit;
-    let query = db('members').where({ tenantId: tid(req) });
+    let query = excludeDeletedMembers(db('members').where({ tenantId: tid(req) }), await memberSupportsSoftDelete(db));
     if (search) {
       query = query.where(function () {
         this.where('firstName', db.client.config.client === 'pg' ? 'ilike' : 'like', `%${search}%`)
@@ -3397,8 +3452,8 @@ router.get('/members', async (req: AuthRequest, res) => {
 
 router.get('/members/:id', async (req: AuthRequest, res) => {
   try {
-    const member = await db('members')
-      .where({ id: req.params.id, tenantId: tid(req) })
+    const member = await excludeDeletedMembers(db('members')
+      .where({ id: req.params.id, tenantId: tid(req) }), await memberSupportsSoftDelete(db))
       .select(await memberColumns())
       .select(hasPhotoColumn())
       .first();
@@ -3418,8 +3473,9 @@ router.get('/members/:id', async (req: AuthRequest, res) => {
 router.get('/members/:id/details', async (req: AuthRequest, res) => {
   try {
     const tenantId = tid(req)!;
-    const member = await db('members')
-      .where({ id: req.params.id, tenantId })
+    const supported = await memberSupportsSoftDelete(db);
+    const member = await excludeDeletedMembers(db('members')
+      .where({ id: req.params.id, tenantId }), supported)
       .select(await memberColumns())
       .select(hasPhotoColumn())
       .first();
@@ -3432,15 +3488,15 @@ router.get('/members/:id/details', async (req: AuthRequest, res) => {
           ? db('families').where({ id: member.familyId, tenantId }).first()
           : Promise.resolve(null),
         member.familyId
-          ? db('members').where({ tenantId, familyId: member.familyId }).select(personColumns).orderBy('firstName')
+          ? excludeDeletedMembers(db('members').where({ tenantId, familyId: member.familyId }).select(personColumns).orderBy('firstName'), supported)
           : Promise.resolve([]),
         member.spouseMemberId
-          ? db('members').where({ id: member.spouseMemberId, tenantId }).select(personColumns).first()
+          ? excludeDeletedMembers(db('members').where({ id: member.spouseMemberId, tenantId }).select(personColumns), supported).first()
           : Promise.resolve(null),
         member.parentMemberId
-          ? db('members').where({ id: member.parentMemberId, tenantId }).select(personColumns).first()
+          ? excludeDeletedMembers(db('members').where({ id: member.parentMemberId, tenantId }).select(personColumns), supported).first()
           : Promise.resolve(null),
-        db('members').where({ tenantId, parentMemberId: member.id }).select(personColumns).orderBy('firstName'),
+        excludeDeletedMembers(db('members').where({ tenantId, parentMemberId: member.id }).select(personColumns).orderBy('firstName'), supported),
         db('ministry_members as mm')
           .where({ 'mm.tenantId': tenantId, 'mm.memberId': member.id })
           .leftJoin('ministries as mn', function () {
@@ -3536,7 +3592,7 @@ router.get('/members/:id/attendance', async (req: AuthRequest, res) => {
   }
   try {
     const tenantId = tid(req)!;
-    const member = await db('members').where({ id: req.params.id, tenantId }).select('id').first();
+    const member = await excludeDeletedMembers(db('members').where({ id: req.params.id, tenantId }).select('id'), await memberSupportsSoftDelete(db)).first();
     if (!member) return res.status(404).json({ error: 'Member not found' });
     const records = await db('event_attendance as a')
       .innerJoin('events as e', function () {
@@ -3566,9 +3622,9 @@ router.get('/members/:id/attendance', async (req: AuthRequest, res) => {
  */
 router.get('/members/:id/photo', async (req: AuthRequest, res) => {
   try {
-    const row = await db('members')
+    const row = await excludeDeletedMembers(db('members')
       .where({ id: req.params.id, tenantId: tid(req) })
-      .select('photo', 'photoMimeType', 'photoUpdatedAt')
+      .select('photo', 'photoMimeType', 'photoUpdatedAt'), await memberSupportsSoftDelete(db))
       .first();
     if (!row || !row.photo) {
       return res.status(404).json({ error: 'This member has no photo' });
@@ -3760,7 +3816,7 @@ router.post('/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER',
 router.post('/members/:id/portal-access', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECRETARY'), async (req: AuthRequest, res) => {
   try {
     const tenantId = tid(req);
-    const member = await db('members').where({ id: req.params.id, tenantId }).first();
+    const member = await excludeDeletedMembers(db('members').where({ id: req.params.id, tenantId }), await memberSupportsSoftDelete(db)).first();
     if (!member) return res.status(404).json({ error: 'Member not found' });
 
     // An address can be supplied here, which is how an admin gives portal
@@ -3818,7 +3874,7 @@ router.post('/members/:id/portal-access', requireRole('CHURCH_ADMIN', 'PASTOR', 
 router.post('/members/:id/portal-activate', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECRETARY'), async (req: AuthRequest, res) => {
   try {
     const tenantId = tid(req);
-    const member = await db('members').where({ id: req.params.id, tenantId }).first();
+    const member = await excludeDeletedMembers(db('members').where({ id: req.params.id, tenantId }), await memberSupportsSoftDelete(db)).first();
     if (!member) return res.status(404).json({ error: 'Member not found' });
 
     const account = member.portalUserUid
@@ -4023,8 +4079,8 @@ router.post('/members/import', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECRETARY'
 
 router.put('/members/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'SECRETARY'), async (req: AuthRequest, res) => {
   try {
-    const existing = await db('members')
-      .where({ id: req.params.id, tenantId: tid(req) })
+    const existing = await excludeDeletedMembers(db('members')
+      .where({ id: req.params.id, tenantId: tid(req) }), await memberSupportsSoftDelete(db))
       .first();
     if (!existing) return res.status(404).json({ error: 'Member not found' });
     const allowed = ['firstName', 'lastName', 'email', 'phone', 'gender', 'dateOfBirth', 'familyId', 'membershipStatus', 'notes',
@@ -4144,14 +4200,24 @@ router.put('/members/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADE
   }
 });
 
+/**
+ * Remove a member from the church workspace by soft deleting the record.
+ * The member disappears from every church list, report and portal, while the
+ * platform super admin can still restore the row or delete it permanently.
+ */
 router.delete('/members/:id', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: AuthRequest, res) => {
   try {
-    const deleted = await db('members')
-      .where({ id: req.params.id, tenantId: tid(req) })
-      .delete();
-    if (!deleted) return res.status(404).json({ error: 'Member not found' });
-    res.json({ success: true });
+    const existing = await excludeDeletedMembers(db('members')
+      .where({ id: req.params.id, tenantId: tid(req) }), await memberSupportsSoftDelete(db))
+      .first();
+    if (!existing) return res.status(404).json({ error: 'Member not found' });
+    await db('members')
+      .where({ id: existing.id, tenantId: tid(req) })
+      .update({ deletedAt: new Date(), deletedBy: req.user?.uid || null });
+    await logActivity(req, 'soft_delete', 'members', existing.id);
+    res.json({ success: true, softDeleted: true, message: 'Member moved to deleted members. A super admin can restore or permanently delete them.' });
   } catch (error) {
+    console.error('Delete member error:', error);
     res.status(500).json({ error: 'Failed to delete member' });
   }
 });
@@ -4213,7 +4279,7 @@ router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
     // reported as a generic "Failed to create event." The UI now sends `title`,
     // but accepting both means no other caller can fall into the same trap.
     const title = req.body?.title || req.body?.name;
-    if (!title || !startTime) {
+    if (!title || !String(title).trim() || !startTime) {
       return res.status(400).json({
         error: 'An event name and a start time are both required.',
       });
@@ -4234,7 +4300,7 @@ router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
       ...(req.body.ministryId ? { ministryId: req.body.ministryId } : {}),
       id: genId('event'),
       tenantId: tid(req),
-      title,
+      title: String(title).trim(),
       description: description || null,
       location: location || null,
       startTime: start,
@@ -4256,19 +4322,52 @@ router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
 
 router.put('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'SECRETARY'), async (req: AuthRequest, res) => {
   try {
-    const existing = await db('events')
-      .where({ id: req.params.id, tenantId: tid(req) })
-      .first();
+    const tenantId = tid(req);
+    const existing = await db('events').where({ id: req.params.id, tenantId }).first();
     if (!existing) return res.status(404).json({ error: 'Event not found' });
-    if (req.body.ministryId && !await db('ministries').where({ id: req.body.ministryId, tenantId: tid(req) }).first()) return res.status(400).json({ error: 'Choose a ministry from this church.' });
-    const allowed = ['title', 'description', 'location', 'startTime', 'endTime', 'category', 'ministryId'];
+    const body = req.body || {};
     const updates: any = {};
-    for (const key of allowed) if (key in req.body) updates[key] = req.body[key];
-    if (updates.startTime) updates.startTime = new Date(updates.startTime);
-    if (updates.endTime) updates.endTime = new Date(updates.endTime);
-    await db('events').where({ id: req.params.id, tenantId: tid(req) }).update(updates);
-    res.json({ success: true });
+
+    if ('title' in body || 'name' in body) {
+      const title = String(body.title ?? body.name ?? '').trim();
+      if (!title) return res.status(400).json({ error: 'An event name is required.' });
+      if (title.length > 200) return res.status(400).json({ error: 'Event name is too long.' });
+      updates.title = title;
+    }
+    if ('description' in body) updates.description = String(body.description ?? '').trim() || null;
+    if ('location' in body) updates.location = String(body.location ?? '').trim() || null;
+    if ('category' in body) updates.category = String(body.category || 'service');
+    if ('ministryId' in body) {
+      const ministryId = body.ministryId ? String(body.ministryId) : null;
+      if (ministryId && !await db('ministries').where({ id: ministryId, tenantId }).first()) {
+        return res.status(400).json({ error: 'Choose a ministry from this church.' });
+      }
+      updates.ministryId = ministryId;
+    }
+    if ('startTime' in body) {
+      const start = body.startTime ? new Date(body.startTime) : null;
+      if (!start || Number.isNaN(start.getTime())) return res.status(400).json({ error: 'That start time is not a valid date and time.' });
+      updates.startTime = start;
+    }
+    if ('endTime' in body) {
+      if (!body.endTime) updates.endTime = null;
+      else {
+        const end = new Date(body.endTime);
+        if (Number.isNaN(end.getTime())) return res.status(400).json({ error: 'That end time is not a valid date and time.' });
+        updates.endTime = end;
+      }
+    }
+    const effectiveStart = updates.startTime ?? (existing.startTime ? new Date(existing.startTime) : null);
+    const effectiveEnd = 'endTime' in updates ? updates.endTime : (existing.endTime ? new Date(existing.endTime) : null);
+    if (effectiveEnd && effectiveStart && effectiveEnd.getTime() < effectiveStart.getTime()) {
+      return res.status(400).json({ error: 'The end time cannot be before the start time.' });
+    }
+    if (!Object.keys(updates).length) return res.status(400).json({ error: 'No event changes were supplied.' });
+    await db('events').where({ id: req.params.id, tenantId }).update(updates);
+    await logActivity(req, 'update', 'events', req.params.id);
+    res.json({ success: true, event: await db('events').where({ id: req.params.id, tenantId }).first() });
   } catch (error) {
+    console.error('PUT /events/:id error:', error);
     res.status(500).json({ error: 'Failed to update event' });
   }
 });
@@ -4386,10 +4485,21 @@ router.get('/giving', async (req: AuthRequest, res) => {
       .where({ tenantId: tid(req), status: 'completed' })
       .sum('amount as total')
       .first();
-    const data = await query
+    const rows = await query
       .orderBy('createdAt', 'desc')
       .limit(Number(limit))
       .offset(offset);
+    const photoFlag = await memberHasPhotoSelect(db);
+    const memberIds = [...new Set((rows as any[]).map((r) => r.memberId).filter(Boolean).map(String))];
+    let hasPhotoById = new Map<string, boolean>();
+    if (photoFlag && memberIds.length) {
+      const people = await db('members').where({ tenantId: tid(req) }).whereIn('id', memberIds).select('id', photoFlag.expression);
+      hasPhotoById = new Map((people as any[]).map((p) => [String(p.id), Boolean(p.hasPhoto)]));
+    }
+    const data = (rows as any[]).map((r) => ({
+      ...r,
+      hasPhoto: r.memberId ? Boolean(hasPhotoById.get(String(r.memberId))) : false,
+    }));
     res.json({
       data,
       summary: { totalCompleted: Number(totalAmount?.total || 0) },
@@ -4408,7 +4518,7 @@ router.post('/giving', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
     if (currency && !/^[A-Z]{3}$/.test(currency)) return res.status(400).json({ error: 'Use a three-letter currency code.' });
     const receivedAt = req.body.receivedAt ? new Date(req.body.receivedAt) : new Date();
     if (!Number.isFinite(receivedAt.getTime())) return res.status(400).json({ error: 'Choose a valid collection date and time.' });
-    if (memberId && !await db('members').where({ id: memberId, tenantId: tid(req) }).select('id').first()) return res.status(400).json({ error: 'Choose a member of this church.' });
+    if (memberId && !await excludeDeletedMembers(db('members').where({ id: memberId, tenantId: tid(req) }).select('id'), await memberSupportsSoftDelete(db)).first()) return res.status(400).json({ error: 'Choose a member of this church.' });
     if (!amount || Number(amount) <= 0) {
       return res.status(400).json({ error: 'A positive amount is required' });
     }
@@ -4846,9 +4956,10 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
     startOfWeek.setDate(startOfToday.getDate() - startOfToday.getDay());
     const currentMonth = now.getMonth() + 1;
 
+    const softDelete = await memberSupportsSoftDelete(db);
     const [memberCount, visitorCount, familyCount, upcomingCount, givingTotal, monthGiving, weekGiving, attendanceToday, pendingApprovals] =
       await Promise.all([
-        db('members').where({ tenantId }).count('id as count').first(),
+        excludeDeletedMembers(db('members').where({ tenantId }), softDelete).count('id as count').first(),
         db('visitors').where({ tenantId }).count('id as count').first().catch(() => ({ count: 0 })),
         db('families').where({ tenantId }).count('id as count').first(),
         db('events').where({ tenantId }).where('startTime', '>=', now).count('id as count').first(),
@@ -4856,7 +4967,7 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
         db('donations').where({ tenantId, status: 'completed' }).where('createdAt', '>=', startOfMonth).sum('amount as total').first(),
         db('donations').where({ tenantId, status: 'completed' }).where('createdAt', '>=', startOfWeek).sum('amount as total').first(),
         db('event_attendance').where({ tenantId }).where('checkInAt', '>=', startOfToday).count('id as count').first().catch(() => ({ count: 0 })),
-        db('members').where({ tenantId, approvalStatus: 'pending' }).count('id as count').first().catch(() => ({ count: 0 })),
+        excludeDeletedMembers(db('members').where({ tenantId, approvalStatus: 'pending' }), softDelete).count('id as count').first().catch(() => ({ count: 0 })),
       ]);
 
     const upcomingEventsList = await db('events').where({ tenantId }).where('startTime', '>=', now).orderBy('startTime', 'asc').limit(5).catch(() => []);
@@ -4864,14 +4975,14 @@ router.get('/dashboard/stats', async (req: AuthRequest, res) => {
     const givingByPurposeRows = await db('donations').where({ tenantId, status: 'completed' }).select('purpose').sum('amount as total').groupBy('purpose').catch(() => []);
 
     // Birthdays & anniversaries this month (filtered in JS for cross-DB safety)
-    const dobMembers = await db('members').where({ tenantId }).whereNotNull('dateOfBirth').catch(() => []);
+    const dobMembers = await excludeDeletedMembers(db('members').where({ tenantId }).whereNotNull('dateOfBirth'), softDelete).catch(() => []) as any[];
     const birthdays = dobMembers
       .filter((m: any) => m.dateOfBirth && new Date(m.dateOfBirth).getMonth() + 1 === currentMonth)
       .map((m: any) => ({ id: m.id, name: `${m.firstName} ${m.lastName || ''}`.trim(), date: m.dateOfBirth }))
       .sort((a: any, b: any) => new Date(a.date).getDate() - new Date(b.date).getDate());
     let anniversaries: any[] = [];
     try {
-      const annMembers = await db('members').where({ tenantId }).whereNotNull('anniversaryDate');
+      const annMembers = await excludeDeletedMembers(db('members').where({ tenantId }).whereNotNull('anniversaryDate'), softDelete);
       anniversaries = annMembers
         .filter((m: any) => m.anniversaryDate && new Date(m.anniversaryDate).getMonth() + 1 === currentMonth)
         .map((m: any) => ({ id: m.id, name: `${m.firstName} ${m.lastName || ''}`.trim(), date: m.anniversaryDate }));
@@ -5199,11 +5310,28 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
         // making the reader open a second screen.
         const counts = await ministryCounts(db, tid(req));
         const names = await ministryMemberNames(db, tid(req));
+        const previews = await ministryMemberPreviews(db, tid(req));
         return res.json({
           data: rows.map((r) => ({
             ...r,
             memberCount: counts[r.id] || 0,
             memberNames: names[r.id] || [],
+            memberPreviews: previews[r.id] || [],
+          })),
+        });
+      }
+      if (table === 'pledges') {
+        const photoFlag = await memberHasPhotoSelect(db);
+        const memberIds = [...new Set((rows as any[]).map((r) => r.memberId).filter(Boolean).map(String))];
+        let hasPhotoById = new Map<string, boolean>();
+        if (photoFlag && memberIds.length) {
+          const people = await db('members').where({ tenantId: tid(req) }).whereIn('id', memberIds).select('id', photoFlag.expression);
+          hasPhotoById = new Map((people as any[]).map((p) => [String(p.id), Boolean(p.hasPhoto)]));
+        }
+        return res.json({
+          data: (rows as any[]).map((r) => ({
+            ...r,
+            hasPhoto: r.memberId ? Boolean(hasPhotoById.get(String(r.memberId))) : false,
           })),
         });
       }
@@ -5222,7 +5350,7 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
       // free-text name supplied by the browser.
       if (table === 'pledges') {
         if (!body.memberId) return res.status(400).json({ error: 'Please select a church member for this pledge.' });
-        const member = await db('members').where({ id: String(body.memberId), tenantId: tid(req) }).first();
+        const member = await excludeDeletedMembers(db('members').where({ id: String(body.memberId), tenantId: tid(req) }), await memberSupportsSoftDelete(db)).first();
         if (!member || member.membershipStatus === 'visitor') {
           return res.status(400).json({ error: 'Pledges can only be recorded for members of this church.' });
         }
@@ -5256,7 +5384,7 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
       if (table === 'pledges' && ('memberId' in body || !existing.memberId)) {
         const memberId = body.memberId || existing.memberId;
         const member = memberId
-          ? await db('members').where({ id: String(memberId), tenantId: tid(req) }).first()
+          ? await excludeDeletedMembers(db('members').where({ id: String(memberId), tenantId: tid(req) }).first(), await memberSupportsSoftDelete(db))
           : null;
         if (!member || member.membershipStatus === 'visitor') {
           return res.status(400).json({ error: 'Pledges can only be recorded for members of this church.' });
@@ -5296,7 +5424,7 @@ router.get('/ministries/:id/overview', requireRole('CHURCH_ADMIN', 'PASTOR', 'SE
     if (!ministry) return res.status(404).json({ error: 'Ministry not found.' });
     const defaults = defaultAttendanceRange(); let range; try { range = attendanceDateRange(req.query.from || defaults.from, req.query.to || defaults.to); } catch (e: any) { return res.status(400).json({ error: e.message }); }
     const photoFlag = await memberHasPhotoSelect(db, 'm.');
-    let membersQuery = ministryRoster(db, tenantId, ministry.id).select('m.id','m.firstName','m.lastName','m.membershipId','m.phone','m.email','m.membershipStatus');
+    let membersQuery = ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db)).select('m.id','m.firstName','m.lastName','m.membershipId','m.phone','m.email','m.membershipStatus');
     if (photoFlag) membersQuery = membersQuery.select(photoFlag.expression);
     const members = await membersQuery.orderBy('m.lastName').limit(2001);
     if (members.length > 2000) return res.status(422).json({ error: 'This ministry exceeds 2,000 members. Use a member export.' });
@@ -5333,7 +5461,7 @@ router.get('/ministries/:id/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'SEC
     if (!ministry) return res.status(404).json({ error: 'Ministry not found' });
 
     const photoFlag = await memberHasPhotoSelect(db, 'm.');
-    let rosterQuery = ministryRoster(db, tenantId, ministry.id)
+    let rosterQuery = ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db))
       .select('m.id', 'm.firstName', 'm.lastName', 'm.membershipId', 'm.membershipStatus', 'm.phone', 'm.email', 'm.ministryId');
     if (photoFlag) rosterQuery = rosterQuery.select(photoFlag.expression);
     const rows = await rosterQuery
@@ -5383,7 +5511,7 @@ router.post('/ministries/:id/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'SE
     if (!ids.length) return res.status(400).json({ error: 'Choose at least one member to add.' });
     if (ids.length > 500) return res.status(400).json({ error: 'Add at most 500 members at a time.' });
 
-    const members = await db('members').where({ tenantId }).whereIn('id', ids).select('id', 'firstName', 'lastName', 'phone', 'email');
+    const members = await excludeDeletedMembers(db('members').where({ tenantId }).whereIn('id', ids).select('id', 'firstName', 'lastName', 'phone', 'email'), await memberSupportsSoftDelete(db));
     if (members.length !== ids.length) {
       return res.status(400).json({ error: 'One or more chosen members are not in this church.' });
     }
@@ -5412,7 +5540,7 @@ router.post('/ministries/:id/members', requireRole('CHURCH_ADMIN', 'PASTOR', 'SE
     }
 
     // Keep the legacy count column truthful for any screen still reading it.
-    const { total } = (await ministryRoster(db, tenantId, ministry.id).count({ total: '*' }).first()) as any;
+    const { total } = (await ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db)).count({ total: '*' }).first()) as any;
     await db('ministries').where({ id: ministry.id, tenantId }).update({ memberCount: Number(total) || 0 });
 
     const added = toAdd.length;
@@ -5440,7 +5568,7 @@ router.delete('/ministries/:id/members/:memberId', requireRole('CHURCH_ADMIN', '
       return res.status(403).json({ error: 'You can only remove members from a ministry you lead.' });
     }
 
-    const member = await db('members').where({ id: req.params.memberId, tenantId }).first();
+    const member = await excludeDeletedMembers(db('members').where({ id: req.params.memberId, tenantId }), await memberSupportsSoftDelete(db)).first();
     if (!member) return res.status(404).json({ error: 'That member is not in this church.' });
 
     await db('ministry_members').where({ tenantId, ministryId: ministry.id, memberId: member.id }).del();
@@ -5448,7 +5576,7 @@ router.delete('/ministries/:id/members/:memberId', requireRole('CHURCH_ADMIN', '
       await db('members').where({ id: member.id, tenantId }).update({ ministryId: null });
     }
 
-    const { total } = (await ministryRoster(db, tenantId, ministry.id).count({ total: '*' }).first()) as any;
+    const { total } = (await ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db)).count({ total: '*' }).first()) as any;
     await db('ministries').where({ id: ministry.id, tenantId }).update({ memberCount: Number(total) || 0 });
 
     res.json({ success: true, message: `${memberLabel(member)} was removed from ${ministry.name}.` });
@@ -5479,12 +5607,14 @@ registerCrud('/budgets', 'budgets', {
 // Staff-recorded dues are a separate ledger, not ordinary donations.
 router.get('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
   try {
-    const data = await db('member_dues_payments as p')
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let query = db('member_dues_payments as p')
       .leftJoin('members as m', function () { this.on('m.id', '=', 'p.memberId').andOn('m.tenantId', '=', 'p.tenantId'); })
       .leftJoin('member_dues as d', function () { this.on('d.id', '=', 'p.duesId').andOn('d.tenantId', '=', 'p.tenantId'); })
-      .where('p.tenantId', tid(req)).select('p.*', 'm.firstName', 'm.lastName', 'm.membershipId', 'd.name as duesName')
-      .orderBy('p.paidAt', 'desc');
-    res.json({ data: data.map(r => ({ ...r, memberName: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.memberId })) });
+      .where('p.tenantId', tid(req)).select('p.*', 'm.firstName', 'm.lastName', 'm.membershipId', 'd.name as duesName');
+    if (photoFlag) query = query.select(photoFlag.expression);
+    const data = await query.orderBy('p.paidAt', 'desc');
+    res.json({ data: data.map(r => ({ ...r, hasPhoto: Boolean(r.hasPhoto), memberName: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.memberId })) });
   } catch (error) { console.error('Dues ledger fetch failed:', error); res.status(500).json({ error: 'Failed to load dues payments.' }); }
 });
 router.post('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
@@ -5501,9 +5631,12 @@ router.post('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), 
   if (!collectionPeriod || collectionPeriod.length > 100 || notes.length > 2000 || externalReference.length > 200) return res.status(400).json({ error: 'Enter a collection period; keep notes and reference within their limits.' });
   if (body.paymentMethod !== 'cash' && !externalReference) return res.status(400).json({ error: 'Enter the payment transaction or receipt reference.' });
   try {
+    const softDelete = await memberSupportsSoftDelete(db);
     const row = await db.transaction(async trx => {
       // Serialize entries for this member; retries reuse their request ID.
-      const member = await trx('members').where({ id: body.memberId, tenantId }).forUpdate().first();
+      let memberQuery = trx('members').where({ id: body.memberId, tenantId });
+      if (softDelete) memberQuery = memberQuery.whereNull('deletedAt');
+      const member = await memberQuery.forUpdate().first();
       if (!member || member.membershipStatus === 'visitor') throw Object.assign(new Error('Choose a registered member in this church.'), { status: 404 });
       const reference = `dueman_${requestId}`;
       const existing = await trx('member_dues_payments').where({ tenantId, reference }).first();
@@ -6282,8 +6415,8 @@ router.post('/sms/purchase', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: 
 const ATTENDANCE_ROLES = ['CHURCH_ADMIN', 'PASTOR', 'SECRETARY', 'MINISTRY_LEADER'];
 
 /** Members who should appear on a roll call. */
-function rollCallMembersQuery(tenantId: string) {
-  return db('members')
+function rollCallMembersQuery(tenantId: string, supportedSoftDelete: boolean) {
+  const query = db('members')
     .where({ tenantId })
     // People who died or transferred out should not be listed week after week.
     .where((qb: any) =>
@@ -6291,6 +6424,7 @@ function rollCallMembersQuery(tenantId: string) {
     )
     .select('id', 'firstName', 'lastName', 'membershipId', 'groupName')
     .orderBy(['firstName', 'lastName']);
+  return excludeDeletedMembers(query, supportedSoftDelete);
 }
 
 /**
@@ -6427,7 +6561,7 @@ router.get('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req:
     if (!event) return res.status(404).json({ error: 'Event not found' });
 
     const photoFlag = await memberHasPhotoSelect(db);
-    const memberQuery = rollCallMembersQuery(tenantId);
+    const memberQuery = rollCallMembersQuery(tenantId, await memberSupportsSoftDelete(db));
     if (photoFlag) memberQuery.select(photoFlag.expression);
 
     const [members, rows] = await Promise.all([
@@ -6487,8 +6621,9 @@ router.post('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req
 
     // Only accept ids that belong to this church, so a crafted request cannot
     // write attendance rows against another tenant's members.
+    const softDelete = await memberSupportsSoftDelete(db);
     const validIds = new Set(
-      (await db('members').where({ tenantId }).select('id')).map((m: any) => String(m.id)),
+      (await excludeDeletedMembers(db('members').where({ tenantId }).select('id'), softDelete)).map((m: any) => String(m.id)),
     );
 
     const markedBy = req.user?.uid || null;
@@ -6535,7 +6670,7 @@ router.post('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req
     });
 
     const [members, rows] = await Promise.all([
-      rollCallMembersQuery(tenantId),
+      rollCallMembersQuery(tenantId, softDelete),
       db('event_attendance').where({ tenantId, eventId: event.id }),
     ]);
     const merged = buildRollCall(members as any[], rows as any[]);
@@ -6893,7 +7028,7 @@ async function computeEngagement(tenantId: string) {
 
   const cols = await memberColumns();
   const photoFlag = await memberHasPhotoSelect(db);
-  let engagementQuery = db('members').where({ tenantId }).select(cols);
+  let engagementQuery = excludeDeletedMembers(db('members').where({ tenantId }).select(cols), await memberSupportsSoftDelete(db));
   if (photoFlag) engagementQuery = engagementQuery.select(photoFlag.expression);
   const members = await engagementQuery;
 
@@ -7034,8 +7169,8 @@ router.put('/members/:id/engagement', requireRole('CHURCH_ADMIN', 'PASTOR'), asy
     if (!allowed.includes(status)) {
       return res.status(400).json({ error: `Status must be one of: ${allowed.join(', ')}.` });
     }
-    const updated = await db('members')
-      .where({ id: req.params.id, tenantId: tid(req) })
+    const updated = await excludeDeletedMembers(db('members')
+      .where({ id: req.params.id, tenantId: tid(req) }), await memberSupportsSoftDelete(db))
       .update({
         engagementStatus: status,
         engagementReason: req.body?.reason ? String(req.body.reason).slice(0, 250) : 'Set manually by a church administrator.',
@@ -7076,12 +7211,22 @@ router.get('/absence/surveys', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_L
     let q = db('absence_surveys').where({ tenantId: tid(req) });
     if (status !== 'all') q = q.where('status', status);
     const rows = await q.orderBy('createdAt', 'desc').limit(500);
+    const memberIds = [...new Set((rows as any[]).map((r: any) => r.memberId).filter(Boolean).map(String))];
+    let hasPhotoById = new Map<string, boolean>();
+    if (memberIds.length) {
+      const photoFlag = await memberHasPhotoSelect(db);
+      if (photoFlag) {
+        const people = await db('members').where({ tenantId: tid(req) }).whereIn('id', memberIds).select('id', photoFlag.expression);
+        hasPhotoById = new Map((people as any[]).map((p: any) => [String(p.id), Boolean(p.hasPhoto)]));
+      }
+    }
+    const enriched = (rows as any[]).map((r: any) => ({ ...r, hasPhoto: r.memberId ? Boolean(hasPhotoById.get(String(r.memberId))) : false }));
     const summary = {
-      sent: rows.length,
-      responded: rows.filter((r: any) => r.status === 'responded').length,
-      awaiting: rows.filter((r: any) => r.status !== 'responded').length,
+      sent: enriched.length,
+      responded: enriched.filter((r: any) => r.status === 'responded').length,
+      awaiting: enriched.filter((r: any) => r.status !== 'responded').length,
     };
-    res.json({ data: rows, summary });
+    res.json({ data: enriched, summary });
   } catch (e) {
     console.error('GET /absence/surveys error:', e);
     res.status(500).json({ error: 'Failed to load absence follow-ups' });
@@ -7108,8 +7253,9 @@ router.post('/absence/surveys/send', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECR
     let targets: any[] = [];
     let event: any = null;
 
+    const softDelete = await memberSupportsSoftDelete(db);
     if (Array.isArray(memberIds) && memberIds.length > 0) {
-      targets = await db('members').where({ tenantId }).whereIn('id', memberIds.map(String)).select(cols);
+      targets = await excludeDeletedMembers(db('members').where({ tenantId }).whereIn('id', memberIds.map(String)).select(cols), softDelete);
     } else if (eventId) {
       event = await db('events').where({ id: String(eventId), tenantId }).first();
       if (!event) return res.status(404).json({ error: 'Event not found' });
@@ -7117,7 +7263,7 @@ router.post('/absence/surveys/send', requireRole('CHURCH_ADMIN', 'PASTOR', 'SECR
         .where({ tenantId, eventId: event.id })
         .whereNotNull('memberId')
         .pluck('memberId');
-      const q = db('members').where({ tenantId }).select(cols);
+      const q = excludeDeletedMembers(db('members').where({ tenantId }).select(cols), softDelete);
       if (present.length > 0) q.whereNotIn('id', present.map(String));
       targets = await q;
     } else {

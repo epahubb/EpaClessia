@@ -16,10 +16,12 @@ export type LedgerEntry = {
     date: string;
     reference: string;
     direction: 'in' | 'out';
+    memberId?: string | null;
+    hasPhoto?: boolean;
 };
 export function financeLedger(data: any): LedgerEntry[] {
-    return [...(data?.giving || []).map((r: any) => ({ id: `giving:${r.id}`, kind: 'Giving', name: r.donorName || 'Anonymous', description: r.purpose || 'General', amount: Number(r.amount), currency: r.currency || 'GHS', status: r.status, method: r.paymentMethod || '—', date: r.receivedAt || r.createdAt, reference: r.reference || '—', direction: 'in' as const })),
-        ...(data?.dues || []).map((r: any) => ({ id: `dues:${r.id}`, kind: 'Dues', name: r.memberName, description: [r.duesName, r.collectionPeriod].filter(Boolean).join(' · '), amount: Number(r.amount), currency: r.currency || 'GHS', status: r.status, method: r.paymentMethod || '—', date: r.paidAt || r.createdAt, reference: r.reference || '—', direction: 'in' as const })),
+    return [...(data?.giving || []).map((r: any) => ({ id: `giving:${r.id}`, kind: 'Giving', name: r.donorName || 'Anonymous', memberId: r.memberId || null, hasPhoto: Boolean(r.hasPhoto), description: r.purpose || 'General', amount: Number(r.amount), currency: r.currency || 'GHS', status: r.status, method: r.paymentMethod || '—', date: r.receivedAt || r.createdAt, reference: r.reference || '—', direction: 'in' as const })),
+        ...(data?.dues || []).map((r: any) => ({ id: `dues:${r.id}`, kind: 'Dues', name: r.memberName, memberId: r.memberId || null, hasPhoto: Boolean(r.hasPhoto), description: [r.duesName, r.collectionPeriod].filter(Boolean).join(' · '), amount: Number(r.amount), currency: r.currency || 'GHS', status: r.status, method: r.paymentMethod || '—', date: r.paidAt || r.createdAt, reference: r.reference || '—', direction: 'in' as const })),
         ...(data?.expenses || []).map((r: any) => ({ id: `expense:${r.id}`, kind: 'Expense', name: r.vendor || 'Unspecified payee', description: r.description || r.category || 'Expense', amount: Number(r.amount), currency: r.currency || 'GHS', status: r.status, method: r.paymentMethod || '—', date: r.date || r.createdAt, reference: String(r.id), direction: 'out' as const }))].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 }
 export function ledgerCsv(rows: LedgerEntry[]) {

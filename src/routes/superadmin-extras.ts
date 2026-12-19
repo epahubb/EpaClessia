@@ -10,6 +10,9 @@ import {
   getTransactionCharge,
   applyTransactionCharge,
 } from '../lib/platformSettings';
+import { memberHasPhotoSelect } from '../lib/memberPhotos';
+import { memberSupportsSoftDelete } from '../lib/memberSoftDelete';
+import { auditLog } from '../middleware/audit';
 
 /**
  * Additional platform (super-admin) endpoints that the frontend expects but
@@ -314,7 +317,9 @@ router.get('/login-logs/', async (req, res) => {
 
 async function growthMonthly() {
   const tenants = await db('tenants').whereNot('status', 'deleted').select('createdAt').catch(() => [] as any[]);
-  const members = await db('members').select('createdAt').catch(() => [] as any[]);
+  let memberQuery = db('members').select('createdAt');
+  if (await memberSupportsSoftDelete(db)) memberQuery = memberQuery.whereNull('deletedAt');
+  const members = await memberQuery.catch(() => [] as any[]);
   const now = new Date();
   const keys: string[] = [];
   for (let i = 11; i >= 0; i--) {
@@ -601,6 +606,102 @@ router.put('/transaction-charge', async (req, res) => {
   } catch (e) {
     console.error('PUT /transaction-charge error:', e);
     res.status(500).json({ error: 'Failed to save the transaction charge' });
+  }
+});
+
+/* ================================================================== */
+/* Deleted members (soft delete recovery)                              */
+/* ================================================================== */
+
+/**
+ * Church admins soft delete members; only the platform super admin sees the
+ * deleted records across every church and can restore them or erase them.
+ */
+router.get('/deleted-members', auditLog('VIEW_DELETED_MEMBERS', 'members'), async (req, res) => {
+  try {
+    if (!(await memberSupportsSoftDelete(db))) return res.json({ data: [], total: 0 });
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let query = db('members as m')
+      .leftJoin('tenants as t', 't.id', 'm.tenantId')
+      .leftJoin('users as u', 'u.uid', 'm.deletedBy')
+      .whereNotNull('m.deletedAt')
+      .select(
+        'm.id', 'm.firstName', 'm.lastName', 'm.email', 'm.phone', 'm.membershipId',
+        'm.membershipStatus', 'm.groupName', 'm.tenantId', 'm.deletedAt', 'm.deletedBy',
+        't.name as churchName', 'u.name as deletedByName',
+      )
+      .orderBy('m.deletedAt', 'desc')
+      .limit(5000);
+    if (photoFlag) query = query.select(photoFlag.expression);
+    const search = String(req.query.q || '').trim().toLowerCase();
+    const churchId = String(req.query.tenantId || '').trim();
+    let rows = await query;
+    const churches = [...new Map(rows.map((r: any) => [r.tenantId, r.churchName || r.tenantId])).entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    if (churchId) rows = rows.filter((r: any) => String(r.tenantId) === churchId);
+    if (search) {
+      rows = rows.filter((r: any) => [
+        `${r.firstName || ''} ${r.lastName || ''}`.trim(), r.membershipId, r.email, r.phone,
+        r.churchName, r.groupName,
+      ].filter(Boolean).some((value: any) => String(value).toLowerCase().includes(search)));
+    }
+    res.json({
+      data: rows.map((r: any) => ({
+        ...r,
+        name: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.membershipId || 'Unnamed member',
+        hasPhoto: Boolean(r.hasPhoto),
+      })),
+      total: rows.length,
+      churches,
+    });
+  } catch (e) {
+    console.error('GET /deleted-members error:', e);
+    res.status(500).json({ error: 'Failed to load deleted members' });
+  }
+});
+
+router.get('/deleted-members/:id/photo', async (req, res) => {
+  try {
+    if (!(await memberSupportsSoftDelete(db))) return res.status(404).json({ error: 'Deleted member not found' });
+    const row = await db('members').where({ id: req.params.id }).whereNotNull('deletedAt')
+      .select('photo', 'photoMimeType', 'photoUpdatedAt').first();
+    if (!row?.photo) return res.status(404).json({ error: 'This member has no photo' });
+    const buf = Buffer.isBuffer(row.photo) ? row.photo : Buffer.from(row.photo);
+    res.setHeader('Content-Type', row.photoMimeType || 'image/jpeg');
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    if (row.photoUpdatedAt) res.setHeader('ETag', `W/"${new Date(row.photoUpdatedAt).getTime()}"`);
+    res.end(buf);
+  } catch (e) {
+    console.error('GET /deleted-members/:id/photo error:', e);
+    res.status(500).json({ error: 'Failed to load member photo' });
+  }
+});
+
+router.post('/deleted-members/:id/restore', auditLog('RESTORE_MEMBER', 'members'), async (req, res) => {
+  try {
+    if (!(await memberSupportsSoftDelete(db))) return res.status(404).json({ error: 'Deleted member not found' });
+    const existing = await db('members').where({ id: req.params.id }).whereNotNull('deletedAt').first();
+    if (!existing) return res.status(404).json({ error: 'Deleted member not found' });
+    await db('members').where({ id: existing.id }).update({ deletedAt: null, deletedBy: null });
+    res.json({ success: true, message: `${existing.firstName || 'Member'} ${existing.lastName || ''}`.trim() + ' was restored.' });
+  } catch (e) {
+    console.error('POST /deleted-members/:id/restore error:', e);
+    res.status(500).json({ error: 'Failed to restore member' });
+  }
+});
+
+router.delete('/deleted-members/:id', auditLog('PERMANENTLY_DELETE_MEMBER', 'members'), async (req, res) => {
+  try {
+    if (!(await memberSupportsSoftDelete(db))) return res.status(404).json({ error: 'Deleted member not found' });
+    const existing = await db('members').where({ id: req.params.id }).whereNotNull('deletedAt').first();
+    if (!existing) return res.status(404).json({ error: 'Deleted member not found' });
+    await db('members').where({ id: existing.id }).whereNotNull('deletedAt').delete();
+    res.json({ success: true, message: 'Member was permanently deleted.' });
+  } catch (e) {
+    console.error('DELETE /deleted-members/:id error:', e);
+    res.status(500).json({ error: 'Failed to permanently delete member' });
   }
 });
 

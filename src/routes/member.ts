@@ -13,6 +13,7 @@ import {
   verifiedPaymentMatches,
 } from '../services/paystack';
 import { parseQrPayload, checkQrToken, checkEventQrWindow } from '../lib/attendance';
+import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import {
   getTransactionCharge,
   applyTransactionCharge,
@@ -85,19 +86,20 @@ async function resolveMember(req: AuthRequest, res: Response, next: NextFunction
     // predate the link, and would otherwise pick the wrong person whenever two
     // members share a household address.
     let memberRecord: any = null;
+    const softDelete = await memberSupportsSoftDelete(db);
     if (dbUser.memberId) {
-      memberRecord = await db('members')
-        .where({ id: dbUser.memberId, tenantId: dbUser.tenantId })
+      memberRecord = await excludeDeletedMembers(db('members')
+        .where({ id: dbUser.memberId, tenantId: dbUser.tenantId }), softDelete)
         .first();
     }
     if (!memberRecord) {
-      memberRecord = await db('members')
-        .where({ tenantId: dbUser.tenantId, portalUserUid: dbUser.uid })
+      memberRecord = await excludeDeletedMembers(db('members')
+        .where({ tenantId: dbUser.tenantId, portalUserUid: dbUser.uid }), softDelete)
         .first();
     }
     if (!memberRecord && dbUser.email) {
-      memberRecord = await db('members')
-        .where({ tenantId: dbUser.tenantId })
+      memberRecord = await excludeDeletedMembers(db('members')
+        .where({ tenantId: dbUser.tenantId }), softDelete)
         .whereRaw('lower(email) = ?', [String(dbUser.email).toLowerCase()])
         .first();
 
@@ -740,8 +742,8 @@ router.get('/profile', async (req: AuthRequest, res) => {
     let familyMembers: any[] = [];
     if (member?.familyId) {
       family = await db('families').where({ id: member.familyId, tenantId }).first();
-      familyMembers = await db('members')
-        .where({ tenantId, familyId: member.familyId })
+      familyMembers = await excludeDeletedMembers(db('members')
+        .where({ tenantId, familyId: member.familyId }), await memberSupportsSoftDelete(db))
         .whereNot({ id: member.id })
         .select('id', 'firstName', 'lastName', 'phone', 'email', 'gender', 'dateOfBirth');
     }

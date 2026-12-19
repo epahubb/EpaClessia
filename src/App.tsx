@@ -52,6 +52,7 @@ const MemberAttendance = lazy(() => import('./pages/member/MemberAttendance'));
 const Churches = lazy(() => import('./pages/Churches'));
 const Subscriptions = lazy(() => import('./pages/Subscriptions'));
 const Users = lazy(() => import('./pages/Users'));
+const DeletedMembers = lazy(() => import('./pages/DeletedMembers'));
 const Communication = lazy(() => import('./pages/Communication'));
 const Analytics = lazy(() => import('./pages/Analytics'));
 const Billing = lazy(() => import('./pages/Billing'));
@@ -114,6 +115,7 @@ const App: React.FC = () => {
             <Route path="churches" element={<Churches />} />
             <Route path="subscriptions" element={<Subscriptions />} />
             <Route path="users" element={<Users />} />
+            <Route path="deleted-members" element={<DeletedMembers />} />
             <Route path="communication" element={<Communication />} />
             <Route path="analytics" element={<Analytics />} />
             <Route path="billing" element={<Billing />} />
@@ -188,9 +190,10 @@ const App: React.FC = () => {
             <Route path="dashboard" element={<GroupLeaderPortal />} />
             <Route path="members" element={<GroupLeaderPortal initialTab={0} />} />
             <Route path="attendance" element={<GroupLeaderPortal initialTab={1} />} />
-            <Route path="followups" element={<GroupLeaderPortal initialTab={2} />} />
-            <Route path="statistics" element={<GroupLeaderPortal initialTab={3} />} />
-            <Route path="communication" element={<GroupLeaderPortal initialTab={4} />} />
+            <Route path="mark-attendance" element={<GroupLeaderPortal initialTab={2} />} />
+            <Route path="followups" element={<GroupLeaderPortal initialTab={3} />} />
+            <Route path="statistics" element={<GroupLeaderPortal initialTab={4} />} />
+            <Route path="communication" element={<GroupLeaderPortal initialTab={5} />} />
             <Route path="minutes" element={<MinutesPage />} />
           </Route>
 

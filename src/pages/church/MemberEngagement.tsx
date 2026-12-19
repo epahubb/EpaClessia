@@ -295,7 +295,7 @@ const AbsenceFollowUpPanel: React.FC = () => {
               <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>No questionnaires sent yet.</TableCell></TableRow>
             ) : rows.map((r) => (
               <TableRow key={r.id} hover>
-                <TableCell>{r.memberName || '\u2014'}</TableCell>
+                <TableCell><Stack direction="row" spacing={1} alignItems="center">{r.memberId && <MemberAvatar memberId={r.memberId} firstName={r.memberName} hasPhoto={r.hasPhoto} size={26}/>}<span>{r.memberName || '\u2014'}</span></Stack></TableCell>
                 <TableCell>{r.eventName || 'General'}</TableCell>
                 <TableCell>{r.sentAt ? new Date(r.sentAt).toLocaleDateString() : '\u2014'}</TableCell>
                 <TableCell><Chip size="small" label={r.smsStatus || 'not sent'} color={r.smsStatus === 'sent' ? 'success' : 'default'} /></TableCell>

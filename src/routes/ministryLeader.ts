@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import db from '../lib/db';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
+import { memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import { AuthRequest } from '../middleware/auth';
 
 /**
@@ -49,6 +50,14 @@ const uname = (req: AuthRequest): string | null => (req as any).dbUser?.name || 
 const role = (req: AuthRequest): string => (req as any).dbUser?.role || req.user?.role || '';
 const isPrivileged = (req: AuthRequest): boolean =>
   ['SUPER_ADMIN', 'CHURCH_ADMIN', 'PASTOR'].includes(role(req));
+
+/** Exclude roster links whose member was soft deleted by a church admin. */
+function activeRosterLinks(query: any, tenantId: string, supported: boolean) {
+  if (supported) {
+    query.whereNotIn('memberId', db('members').where({ tenantId }).whereNotNull('deletedAt').select('id'));
+  }
+  return query;
+}
 
 router.use(resolveTenant);
 // The whole ministry portal is limited to ministry leadership roles.
@@ -109,12 +118,13 @@ router.get('/ministries/:id/stats', async (req: AuthRequest, res) => {
     const ministryId = req.params.id;
     const now = new Date();
 
+    const softDelete = await memberSupportsSoftDelete(db);
     const [memberRow, pendingRow, doneRow, totalTaskRow, activeRow] = await Promise.all([
-      db('ministry_members').where({ tenantId, ministryId, status: 'active' }).count('id as count').first().catch(() => ({ count: 0 })),
+      activeRosterLinks(db('ministry_members').where({ tenantId, ministryId, status: 'active' }), tenantId, softDelete).count('id as count').first().catch(() => ({ count: 0 })),
       db('ministry_tasks').where({ tenantId, ministryId }).whereNot('status', 'done').count('id as count').first().catch(() => ({ count: 0 })),
       db('ministry_tasks').where({ tenantId, ministryId, status: 'done' }).count('id as count').first().catch(() => ({ count: 0 })),
       db('ministry_tasks').where({ tenantId, ministryId }).count('id as count').first().catch(() => ({ count: 0 })),
-      db('ministry_members').where({ tenantId, ministryId }).count('id as count').first().catch(() => ({ count: 0 })),
+      activeRosterLinks(db('ministry_members').where({ tenantId, ministryId }), tenantId, softDelete).count('id as count').first().catch(() => ({ count: 0 })),
     ]);
 
     const upcomingEventsRows = await db('events')
@@ -131,8 +141,8 @@ router.get('/ministries/:id/stats', async (req: AuthRequest, res) => {
       .limit(5)
       .catch(() => []);
 
-    const recentMembers = await db('ministry_members')
-      .where({ tenantId, ministryId })
+    const recentMembers = await activeRosterLinks(db('ministry_members')
+      .where({ tenantId, ministryId }), tenantId, softDelete)
       .orderBy('joinedAt', 'desc')
       .limit(5)
       .catch(() => []);
@@ -211,6 +221,11 @@ router.get('/ministries/:id/members', async (req: AuthRequest, res) => {
       })
       .where({ 'mm.tenantId': tid(req), 'mm.ministryId': req.params.id })
       .select('mm.*');
+    if (await memberSupportsSoftDelete(db)) {
+      rosterQuery = rosterQuery.where(function () {
+        this.whereNull('m.deletedAt').orWhereNull('mm.memberId');
+      });
+    }
     if (photoFlag) rosterQuery = rosterQuery.select(photoFlag.expression);
     const members = await rosterQuery
       .orderBy('mm.name', 'asc')
@@ -501,9 +516,10 @@ router.get('/reports/overview', async (req: AuthRequest, res) => {
 
     const inScope = (table: string) => db(table).where({ tenantId }).whereIn('ministryId', ministryIds);
 
+    const softDelete = await memberSupportsSoftDelete(db);
     const [memberRow, activeRow, totalTaskRow, doneTaskRow, upcomingRow] = await Promise.all([
-      inScope('ministry_members').count('id as count').first().catch(() => ({ count: 0 })),
-      inScope('ministry_members').where({ status: 'active' }).count('id as count').first().catch(() => ({ count: 0 })),
+      activeRosterLinks(inScope('ministry_members'), tenantId, softDelete).count('id as count').first().catch(() => ({ count: 0 })),
+      activeRosterLinks(inScope('ministry_members').where({ status: 'active' }), tenantId, softDelete).count('id as count').first().catch(() => ({ count: 0 })),
       inScope('ministry_tasks').count('id as count').first().catch(() => ({ count: 0 })),
       inScope('ministry_tasks').where({ status: 'done' }).count('id as count').first().catch(() => ({ count: 0 })),
       inScope('events').where('startTime', '>=', now).count('id as count').first().catch(() => ({ count: 0 })),
@@ -512,7 +528,7 @@ router.get('/reports/overview', async (req: AuthRequest, res) => {
     const [attendanceRows, taskRows, memberRows] = await Promise.all([
       inScope('ministry_attendance').where('sessionDate', '>=', sixMonthsAgo).select('sessionDate', 'presentCount', 'totalCount').catch(() => []),
       inScope('ministry_tasks').where('completedAt', '>=', sixMonthsAgo).whereNotNull('completedAt').select('completedAt').catch(() => []),
-      inScope('ministry_members').where('joinedAt', '>=', sixMonthsAgo).select('joinedAt').catch(() => []),
+      activeRosterLinks(inScope('ministry_members').where('joinedAt', '>=', sixMonthsAgo), tenantId, softDelete).select('joinedAt').catch(() => []),
     ]);
 
     const monthKeys: { key: string; label: string }[] = [];

@@ -67,6 +67,7 @@ import {
 } from 'lucide-react';
 import { Link as RouterLink } from 'react-router-dom';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type RegisterField = {
   name: string;
@@ -106,6 +107,7 @@ type Entry = {
   documentCount?: number;
   certificateStatus?: string | null;
   linkLabel?: string;
+  hasPhoto?: boolean;
 };
 
 type MemberOption = { id: string; label: string };
@@ -917,32 +919,44 @@ export function RegistersPage() {
                         {/* The name in the row is not always the member the entry
                             hangs from -- a birth names the child -- so the link is
                             labelled rather than pretending otherwise. */}
-                        {entry.memberId && !entry.linkLabel ? (
-                          <Link
-                            component={RouterLink}
-                            to={`/church/members?member=${entry.memberId}`}
-                            underline="hover"
-                            fontWeight={500}
-                          >
-                            {entry.memberName}
-                          </Link>
-                        ) : (
-                          <Stack spacing={0.25}>
-                            <Typography variant="body2" fontWeight={500}>
-                              {entry.memberName}
-                            </Typography>
-                            {entry.memberId && entry.linkLabel && (
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          {entry.memberId && !entry.linkLabel && (
+                            <MemberAvatar
+                              memberId={entry.memberId}
+                              firstName={entry.memberName}
+                              hasPhoto={entry.hasPhoto}
+                              size={28}
+                            />
+                          )}
+                          <Box sx={{ minWidth: 0 }}>
+                            {entry.memberId && !entry.linkLabel ? (
                               <Link
                                 component={RouterLink}
                                 to={`/church/members?member=${entry.memberId}`}
                                 underline="hover"
-                                variant="caption"
+                                fontWeight={500}
                               >
-                                {entry.linkLabel}
+                                {entry.memberName}
                               </Link>
+                            ) : (
+                              <Stack spacing={0.25}>
+                                <Typography variant="body2" fontWeight={500}>
+                                  {entry.memberName}
+                                </Typography>
+                                {entry.memberId && entry.linkLabel && (
+                                  <Link
+                                    component={RouterLink}
+                                    to={`/church/members?member=${entry.memberId}`}
+                                    underline="hover"
+                                    variant="caption"
+                                  >
+                                    {entry.linkLabel}
+                                  </Link>
+                                )}
+                              </Stack>
                             )}
-                          </Stack>
-                        )}
+                          </Box>
+                        </Stack>
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2">{entry.detail}</Typography>

@@ -7,6 +7,7 @@ import { financeMoney } from '../../lib/financeLedger';
 import FinanceDocuments from './FinanceDocuments';
 import ReceiptDialog from '../../components/finance/ReceiptDialog';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 const GHS = (n: number) => new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
 const COLORS = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7', '#ec4899'];
@@ -244,7 +245,12 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
   const givingCols: any[] = [
     { key: 'receivedAt', label: 'Collection date & time', render: (r: any) => (r.receivedAt || r.createdAt) ? new Date(r.receivedAt || r.createdAt).toLocaleString() : '—' },
     { key: 'createdAt', label: 'Recorded at', render: (r: any) => r.createdAt ? new Date(r.createdAt).toLocaleString() : '—' },
-    { key: 'donorName', label: 'Giver', render: (r: any) => r.memberName || r.donorName || r.name || 'Anonymous' },
+    { key: 'donorName', label: 'Giver', render: (r: any) => {
+      const name = r.memberName || r.donorName || r.name || 'Anonymous';
+      return r.memberId
+        ? <Stack direction="row" spacing={1} alignItems="center"><MemberAvatar memberId={r.memberId} firstName={r.donorName || r.memberName} lastName={r.memberLastName} hasPhoto={r.hasPhoto} size={26}/><span>{name}</span></Stack>
+        : name;
+    } },
     { key: 'purpose', label: 'Purpose' },
     { key: 'amount', label: 'Amount', render: (r: any) => financeMoney(r.amount, r.currency || 'GHS') },
     { key: 'paymentMethod', label: 'Method', render: (r: any) => methodOpts.find(m => m.value === (r.paymentMethod || r.method))?.label || r.paymentMethod || r.method || r.channel || '—' },
@@ -322,7 +328,7 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
     ...paymentDetailFields('paymentMethod'),
   ];
   const pledgeCols: any[] = [
-    { key: 'memberName', label: 'Member' }, { key: 'purpose', label: 'Purpose' },
+    { key: 'memberName', label: 'Member', render: (r: any) => <Stack direction="row" spacing={1} alignItems="center"><MemberAvatar memberId={r.memberId} firstName={r.memberName} hasPhoto={r.hasPhoto} size={26}/><span>{r.memberName || '—'}</span></Stack> }, { key: 'purpose', label: 'Purpose' },
     { key: 'amountPledged', label: 'Pledged', render: (r: any) => financeMoney(r.amountPledged, r.currency || 'GHS') },
     { key: 'amountPaid', label: 'Paid', render: (r: any) => financeMoney(r.amountPaid, r.currency || 'GHS') },
     { key: 'status', label: 'Status', render: (r: any) => <Chip size="small" label={r.status || 'active'} color={r.status === 'fulfilled' ? 'success' : r.status === 'cancelled' ? 'default' : 'warning'} /> },
@@ -381,7 +387,7 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
     { name: 'notes', label: 'Notes', type: 'textarea' },
   ];
   const duesPaymentCols: any[] = [
-    { key: 'memberName', label: 'Member' }, { key: 'membershipId', label: 'Member ID' },
+    { key: 'memberName', label: 'Member', render: (r: any) => <Stack direction="row" spacing={1} alignItems="center"><MemberAvatar memberId={r.memberId} firstName={r.memberName} hasPhoto={r.hasPhoto} size={26}/><span>{r.memberName || '—'}</span></Stack> }, { key: 'membershipId', label: 'Member ID' },
     { key: 'duesName', label: 'Dues' }, { key: 'collectionPeriod', label: 'Period' },
     { key: 'amount', label: 'Amount', render: (r: any) => `${r.currency || 'GHS'} ${Number(r.amount).toFixed(2)}` },
     { key: 'paidAt', label: 'Paid at', render: (r: any) => r.paidAt ? new Date(r.paidAt).toLocaleString() : '—' },

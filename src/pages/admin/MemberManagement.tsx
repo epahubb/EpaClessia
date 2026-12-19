@@ -6,6 +6,7 @@ import {
 } from '@mui/material';
 import { Search, UserPlus, Filter, Download, MoreVertical, Eye, Edit } from 'lucide-react';
 import { churchAdminService } from '../../services/churchAdminService';
+import MemberAvatar from '../../components/common/MemberAvatar';
 import { Member } from '../../types';
 
 const MemberManagement: React.FC = () => {
@@ -82,9 +83,13 @@ const MemberManagement: React.FC = () => {
               <TableRow key={member.id} hover>
                 <TableCell>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <Avatar src={member.photoUrl} sx={{ width: 32, height: 32, bgcolor: 'primary.main' }}>
-                      {(member.firstName || '?')[0]}
-                    </Avatar>
+                    <MemberAvatar
+                      memberId={member.id}
+                      firstName={member.firstName}
+                      lastName={member.lastName}
+                      photoUrl={member.photoUrl}
+                      size={32}
+                    />
                     <Typography variant="body2" fontWeight={700}>{member.firstName} {member.lastName}</Typography>
                   </Box>
                 </TableCell>

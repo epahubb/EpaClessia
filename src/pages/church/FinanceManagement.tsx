@@ -37,11 +37,14 @@ import {
 } from 'recharts';
 import { useQuery } from '@tanstack/react-query';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type TxnRow = {
   id: string;
   date: string;
   member: string;
+  memberId?: string | null;
+  hasPhoto?: boolean;
   fund: string;
   amount: number;
   type: 'INCOME' | 'EXPENSE';
@@ -84,6 +87,8 @@ export const FinanceManagement: React.FC = () => {
       id: `g_${g.id ?? i}`,
       date: (g.createdAt || g.date || '').toString().slice(0, 10),
       member: g.donorName || g.memberName || g.member || 'Anonymous',
+      memberId: g.memberId || null,
+      hasPhoto: Boolean(g.hasPhoto),
       fund: g.purpose || g.fund || 'General',
       amount: Number(g.amount || 0),
       type: 'INCOME',
@@ -255,7 +260,7 @@ export const FinanceManagement: React.FC = () => {
                   transactions.map((tx) => (
                     <TableRow key={tx.id} hover>
                       <TableCell variant="body">{tx.date}</TableCell>
-                      <TableCell variant="body">{tx.member !== 'N/A' ? tx.member : tx.description}</TableCell>
+                      <TableCell variant="body">{tx.member !== 'N/A' ? <Stack direction="row" spacing={1} alignItems="center">{tx.memberId && <MemberAvatar memberId={tx.memberId} firstName={tx.member} hasPhoto={tx.hasPhoto} size={26}/>}<span>{tx.member}</span></Stack> : tx.description}</TableCell>
                       <TableCell variant="body">{tx.fund}</TableCell>
                       <TableCell>
                         <Chip

@@ -50,6 +50,7 @@ import {
 } from 'lucide-react';
 import { Link as RouterLink } from 'react-router-dom';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 import { COMPARISON_MODES, type ComparisonMode } from '../../lib/unitStatistics';
 
 type Unit = {
@@ -85,6 +86,7 @@ type StatRecord = {
   origin: string;
   detail?: string | null;
   memberId?: string | null;
+  hasPhoto?: boolean | null;
   sourceId?: string | null;
 };
 
@@ -249,7 +251,15 @@ function RecordsDialog({
                   {records.map((rec, i) => (
                     <TableRow key={`${rec.sourceId || i}-${i}`} hover>
                       <TableCell>
-                        <Stack direction="row" spacing={0.5} alignItems="center">
+                        <Stack direction="row" spacing={0.75} alignItems="center">
+                          {rec.memberId && (
+                            <MemberAvatar
+                              memberId={rec.memberId}
+                              firstName={rec.title}
+                              hasPhoto={rec.hasPhoto}
+                              size={28}
+                            />
+                          )}
                           <Typography variant="body2" fontWeight={500}>
                             {rec.title}
                           </Typography>

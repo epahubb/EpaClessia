@@ -13,6 +13,7 @@ import {
   DialogActions,
   TextField,
   MenuItem,
+  Autocomplete,
   CircularProgress,
   Stack,
   Table,
@@ -24,12 +25,16 @@ import {
 } from '@mui/material';
 import { Plus, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { pastorService } from '../../services/pastorService';
+import { churchApi } from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
 
 interface Session {
   id: string;
+  memberId?: string | null;
   memberName: string | null;
+  hasPhoto?: boolean;
   category: string;
   sessionDate: string | null;
   status: string;
@@ -58,7 +63,8 @@ export default function PastorCounseling() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<Toast>({ open: false, message: '', severity: 'success' });
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [form, setForm] = useState({ memberName: '', category: 'general', sessionDate: '', notes: '' });
+  const [memberChoices, setMemberChoices] = useState<{ id: string; label: string }[]>([]);
+  const [form, setForm] = useState({ memberId: '', memberName: '', category: 'general', sessionDate: '', notes: '' });
 
   const notify = (message: string, severity: Toast['severity'] = 'success') =>
     setToast({ open: true, message, severity });
@@ -76,6 +82,10 @@ export default function PastorCounseling() {
 
   useEffect(() => {
     load();
+    churchApi.getMemberOptions().then((rows: any[]) => setMemberChoices((rows || []).map((m: any) => ({
+      id: m.id,
+      label: [m.firstName, m.lastName].filter(Boolean).join(' ').trim() || m.membershipId || m.id,
+    })))).catch(() => setMemberChoices([]));
   }, []);
 
   const handleCreate = async () => {
@@ -87,7 +97,7 @@ export default function PastorCounseling() {
       await pastorService.recordCounseling(form as any);
       notify('Counseling session recorded.');
       setDialogOpen(false);
-      setForm({ memberName: '', category: 'general', sessionDate: '', notes: '' });
+      setForm({ memberId: '', memberName: '', category: 'general', sessionDate: '', notes: '' });
       await load();
     } catch (e: any) {
       notify(e?.message || 'Could not record session', 'error');
@@ -153,7 +163,12 @@ export default function PastorCounseling() {
             <TableBody>
               {sessions.map((s) => (
                 <TableRow key={s.id} hover>
-                  <TableCell>{s.memberName || '—'}</TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      {s.memberId && <MemberAvatar memberId={s.memberId} firstName={s.memberName} hasPhoto={s.hasPhoto} size={28} />}
+                      <span>{s.memberName || '—'}</span>
+                    </Stack>
+                  </TableCell>
                   <TableCell sx={{ textTransform: 'capitalize' }}>{s.category}</TableCell>
                   <TableCell>{fmt(s.sessionDate)}</TableCell>
                   <TableCell>
@@ -177,7 +192,22 @@ export default function PastorCounseling() {
         <DialogTitle>New counseling session</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField label="Member" required fullWidth value={form.memberName} onChange={(e) => setForm({ ...form, memberName: e.target.value })} />
+            <Autocomplete
+              freeSolo
+              options={memberChoices}
+              value={memberChoices.find((choice) => choice.id === form.memberId) || form.memberName || ''}
+              inputValue={form.memberName}
+              getOptionLabel={(option: any) => typeof option === 'string' ? option : option.label}
+              isOptionEqualToValue={(option: any, value: any) => option.id === value?.id}
+              onChange={(_event, value: any) => {
+                if (value && typeof value === 'object') setForm((f) => ({ ...f, memberId: value.id, memberName: value.label }));
+                else setForm((f) => ({ ...f, memberId: '', memberName: typeof value === 'string' ? value : '' }));
+              }}
+              onInputChange={(_event, value, reason) => {
+                if (reason === 'input') setForm((f) => ({ ...f, memberName: value, memberId: '' }));
+              }}
+              renderInput={(params) => <TextField {...params} label="Member" required fullWidth helperText="Choose a registered member to show their photo, or type a name." />}
+            />
             <TextField select label="Category" fullWidth value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
               {CATEGORIES.map((c) => (
                 <MenuItem key={c} value={c} sx={{ textTransform: 'capitalize' }}>

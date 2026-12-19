@@ -5,8 +5,16 @@ import {
   DialogContent, DialogActions, TextField, Alert, CircularProgress, Tooltip,
   MenuItem,
 } from '@mui/material';
-import { CalendarPlus, Users, QrCode, Trash2, RefreshCw, Calendar } from 'lucide-react';
+import { CalendarPlus, Users, QrCode, Trash2, RefreshCw, Calendar, Pencil } from 'lucide-react';
 import { churchApi } from '../../services/churchApi';
+
+const toLocalInput = (value?: string | null): string => {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
 
 export const ChurchEventsPage: React.FC = () => {
   const [events, setEvents] = useState<any[]>([]);
@@ -18,6 +26,7 @@ export const ChurchEventsPage: React.FC = () => {
   useEffect(() => { churchApi.getMinistries().then(setMinistries).catch(() => {}); }, []);
   const emptyForm = { ministryId: '', name: '', location: '', startTime: '', endTime: '', category: 'service', description: '' };
   const [form, setForm] = useState<any>(emptyForm);
+  const [editing, setEditing] = useState<any | null>(null);
   const [checkinFor, setCheckinFor] = useState<any | null>(null);
   const [code, setCode] = useState('');
 
@@ -33,7 +42,29 @@ export const ChurchEventsPage: React.FC = () => {
   };
   useEffect(() => { load(); }, []);
 
-  const create = async () => {
+  const openCreate = () => {
+    setEditing(null);
+    setForm(emptyForm);
+    setMsg(null);
+    setOpen(true);
+  };
+
+  const openEdit = (event: any) => {
+    setEditing(event);
+    setForm({
+      ministryId: event.ministryId || '',
+      name: event.title || event.name || '',
+      location: event.location || '',
+      startTime: toLocalInput(event.startTime),
+      endTime: toLocalInput(event.endTime),
+      category: event.category || 'service',
+      description: event.description || '',
+    });
+    setMsg(null);
+    setOpen(true);
+  };
+
+  const save = async () => {
     setSaving(true);
     setMsg(null);
     try {
@@ -46,20 +77,23 @@ export const ChurchEventsPage: React.FC = () => {
       if (form.endTime && form.endTime < form.startTime) {
         throw { friendlyMessage: 'The end time cannot be before the start time.' };
       }
-      await churchApi.createEvent({
+      const payload = {
         title: form.name.trim(),
-        ministryId: form.ministryId || undefined,
+        ministryId: form.ministryId || null,
         // `datetime-local` gives "2026-08-22T09:30" with no zone. Sending it as
         // an ISO string keeps the time the user actually typed instead of
         // letting the server reinterpret a half-formed value.
         startTime: new Date(form.startTime).toISOString(),
-        endTime: form.endTime ? new Date(form.endTime).toISOString() : undefined,
+        endTime: form.endTime ? new Date(form.endTime).toISOString() : null,
         category: form.category || 'service',
-        location: form.location || undefined,
-        description: form.description || undefined,
-      });
-      setMsg({ type: 'success', text: 'Event created.' });
+        location: form.location || null,
+        description: form.description || null,
+      };
+      if (editing) await churchApi.updateEvent(editing.id, payload);
+      else await churchApi.createEvent(payload);
+      setMsg({ type: 'success', text: editing ? 'Event updated.' : 'Event created.' });
       setOpen(false);
+      setEditing(null);
       setForm(emptyForm);
       await load();
     } catch (e: any) {
@@ -67,7 +101,7 @@ export const ChurchEventsPage: React.FC = () => {
       // readable instead of hidden behind one generic sentence.
       setMsg({
         type: 'error',
-        text: e?.friendlyMessage || e?.response?.data?.error || 'Failed to create event.',
+        text: e?.friendlyMessage || e?.response?.data?.error || (editing ? 'Failed to update event.' : 'Failed to create event.'),
       });
     } finally {
       setSaving(false);
@@ -99,7 +133,7 @@ export const ChurchEventsPage: React.FC = () => {
         </Box>
         <Box sx={{ display: 'flex', gap: 1.5 }}>
           <Button variant="outlined" startIcon={<RefreshCw size={18} />} onClick={load} sx={{ borderRadius: 2 }}>Refresh</Button>
-          <Button variant="contained" startIcon={<CalendarPlus size={18} />} onClick={() => setOpen(true)} sx={{ borderRadius: 2, fontWeight: 700 }}>New Event</Button>
+          <Button variant="contained" startIcon={<CalendarPlus size={18} />} onClick={openCreate} sx={{ borderRadius: 2, fontWeight: 700 }}>New Event</Button>
         </Box>
       </Box>
 
@@ -137,6 +171,7 @@ export const ChurchEventsPage: React.FC = () => {
                     <TableCell>{ev.checkinCode ? <Chip size="small" label={ev.checkinCode} color="primary" /> : '—'}</TableCell>
                     <TableCell align="right">
                       <Tooltip title="Check-in"><IconButton size="small" onClick={() => setCheckinFor(ev)}><QrCode size={18} /></IconButton></Tooltip>
+                      <Tooltip title="Edit event"><IconButton size="small" onClick={() => openEdit(ev)}><Pencil size={17} /></IconButton></Tooltip>
                       <Tooltip title="Delete"><IconButton size="small" color="error" onClick={() => remove(ev.id)}><Trash2 size={18} /></IconButton></Tooltip>
                     </TableCell>
                   </TableRow>
@@ -147,8 +182,8 @@ export const ChurchEventsPage: React.FC = () => {
         )}
       </Paper>
 
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>Create event</DialogTitle>
+      <Dialog open={open} onClose={() => { if (!saving) { setOpen(false); setEditing(null); } }} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800 }}>{editing ? 'Edit event' : 'Create event'}</DialogTitle>
         <DialogContent>
           <Grid container spacing={2} sx={{ mt: 0.5 }}><Grid size={{ xs: 12 }}><TextField select fullWidth label="Ministry (optional)" value={form.ministryId} onChange={e => setForm({ ...form, ministryId: e.target.value })}><MenuItem value="">Church-wide / unassigned</MenuItem>{ministries.map(m => <MenuItem key={m.id} value={m.id}>{m.name}</MenuItem>)}</TextField></Grid>
             <Grid size={{ xs: 12 }}><TextField fullWidth label="Event name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Grid>
@@ -164,8 +199,10 @@ export const ChurchEventsPage: React.FC = () => {
           </Grid>
         </DialogContent>
         <DialogActions sx={{ p: 2.5 }}>
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={create} disabled={saving || !form.name || !form.startTime} sx={{ fontWeight: 700 }}>Create</Button>
+          <Button onClick={() => { setOpen(false); setEditing(null); }} disabled={saving}>Cancel</Button>
+          <Button variant="contained" onClick={save} disabled={saving || !form.name?.trim() || !form.startTime} sx={{ fontWeight: 700 }}>
+            {saving ? 'Saving…' : editing ? 'Save changes' : 'Create'}
+          </Button>
         </DialogActions>
       </Dialog>
 
@@ -173,7 +210,7 @@ export const ChurchEventsPage: React.FC = () => {
         <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1 }}><Users size={20} /> Attendance check-in</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Enter the member's check-in code for <strong>{checkinFor?.name}</strong>.
+            Enter the member's check-in code for <strong>{checkinFor?.title || checkinFor?.name}</strong>.
           </Typography>
           <TextField fullWidth label="Check-in code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
         </DialogContent>

@@ -75,6 +75,8 @@ type Props = {
    * added under Settings must appear on the member form without a page reload.
    */
   onDialogOpen?: (row: any | null) => void;
+  /** Wording of the delete confirmation for this table. */
+  deleteConfirmText?: string;
 };
 
 /**
@@ -204,7 +206,7 @@ const ListField: React.FC<{
 export const CrudTable: React.FC<Props> = ({
   columns, fields, fetchRows, fetchPage, createRow, updateRow, deleteRow,
   idKey = 'id', addLabel = 'Add New', rowActions, toolbarActions, emptyText = 'No records yet.',
-  onDialogOpen, onCreated, searchable = false,
+  onDialogOpen, onCreated, searchable = false, deleteConfirmText,
 }) => {
   const [localSearch, setLocalSearch] = useState('');
   const [rows, setRows] = useState<any[]>([]);
@@ -359,7 +361,7 @@ export const CrudTable: React.FC<Props> = ({
   };
   const del = async (row: any) => {
     if (!deleteRow) return;
-    if (!window.confirm('Delete this record? This cannot be undone.')) return;
+    if (!window.confirm(deleteConfirmText || 'Delete this record? This cannot be undone.')) return;
     try { await deleteRow(row[idKey]); await reload(); }
     catch (e: any) { alert(e?.response?.data?.error || 'Failed to delete'); }
   };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import db from '../lib/db';
 import { toDataUrl } from '../lib/images';
+import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import type { AuthRequest } from '../middleware/auth';
 const router = Router();
 const roles = ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'FINANCE', 'SECRETARY', 'MEMBER'];
@@ -26,8 +27,8 @@ catch {
 } });
 router.get('/secretary-summary', async (req: AuthRequest, res) => { const account = (req as any).workspaceAccount; if (!['SECRETARY', 'CHURCH_ADMIN', 'PASTOR'].includes(account.role))
     return res.status(403).json({ error: 'Secretary workspace access required.' }); try {
-    const tenantId = account.tenantId, now = new Date();
-    const [members, visitors, events, approvals, upcoming] = await Promise.all([db('members').where({ tenantId }).count('id as count').first(), db('visitors').where({ tenantId }).count('id as count').first(), db('events').where({ tenantId }).where('startTime', '>=', now).count('id as count').first(), db('members').where({ tenantId, approvalStatus: 'pending' }).count('id as count').first(), db('events').where({ tenantId }).where('startTime', '>=', now).select('id', 'title', 'startTime', 'location').orderBy('startTime').limit(6)]);
+    const tenantId = account.tenantId, now = new Date(), softDelete = await memberSupportsSoftDelete(db);
+    const [members, visitors, events, approvals, upcoming] = await Promise.all([excludeDeletedMembers(db('members').where({ tenantId }), softDelete).count('id as count').first(), db('visitors').where({ tenantId }).count('id as count').first(), db('events').where({ tenantId }).where('startTime', '>=', now).count('id as count').first(), excludeDeletedMembers(db('members').where({ tenantId, approvalStatus: 'pending' }), softDelete).count('id as count').first(), db('events').where({ tenantId }).where('startTime', '>=', now).select('id', 'title', 'startTime', 'location').orderBy('startTime').limit(6)]);
     res.json({ members: Number(members?.count || 0), visitors: Number(visitors?.count || 0), upcomingEvents: Number(events?.count || 0), pendingApprovals: Number(approvals?.count || 0), events: upcoming, generatedAt: new Date() });
 }
 catch {

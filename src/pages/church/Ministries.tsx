@@ -7,6 +7,7 @@ import MinistryDetailPanel from '../../components/church/MinistryDetailPanel';
 import UnitMembersDialog from '../../components/church/UnitMembersDialog';
 import { Button } from '@mui/material';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 const dayOpts = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(d => ({ value: d, label: d }));
 const statusOpts = [{ value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }];
@@ -42,7 +43,7 @@ export const Ministries: React.FC = () => {
     { key: 'leaderName', label: 'Leader' },
     { key: 'meets', label: 'Meets', render: (r: any) => [r.meetingDay, r.meetingTime].filter(Boolean).join(' ') || '—' },
     { key: 'location', label: 'Location' },
-    { key: 'memberCount', label: 'Members', render: (r: any) => <Box><Typography variant="body2" fontWeight={700}>{r.memberCount || 0}</Typography>{Array.isArray(r.memberNames) && r.memberNames.length > 0 && <Typography variant="caption" color="text.secondary">{r.memberNames.slice(0, 3).join(', ')}{r.memberNames.length > 3 ? '…' : ''}</Typography>}</Box> },
+    { key: 'memberCount', label: 'Members', render: (r: any) => <Box><Typography variant="body2" fontWeight={700}>{r.memberCount || 0}</Typography>{Array.isArray(r.memberPreviews) && r.memberPreviews.length > 0 ? <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: 0.5 }}>{r.memberPreviews.map((p: any) => <MemberAvatar key={p.id} memberId={p.id} firstName={p.name} hasPhoto={p.hasPhoto} size={22} />)}<Typography variant="caption" color="text.secondary">{r.memberNames.slice(0, 3).join(', ')}{r.memberNames.length > 3 ? '…' : ''}</Typography></Stack> : Array.isArray(r.memberNames) && r.memberNames.length > 0 && <Typography variant="caption" color="text.secondary">{r.memberNames.slice(0, 3).join(', ')}{r.memberNames.length > 3 ? '…' : ''}</Typography>}</Box> },
     { key: 'status', label: 'Status', render: (r: any) => <Chip size="small" label={r.status || 'active'} color={r.status === 'inactive' ? 'default' : 'success'} /> },
   ];
   return (
@@ -61,7 +62,14 @@ export const Ministries: React.FC = () => {
           render: (r: any) => (
             <Box>
               <Typography variant="body2" fontWeight={700}>{r.memberCount || 0}</Typography>
-              {Array.isArray(r.memberNames) && r.memberNames.length > 0 && (
+              {Array.isArray(r.memberPreviews) && r.memberPreviews.length > 0 ? (
+                <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: 0.5 }}>
+                  {r.memberPreviews.map((p: any) => <MemberAvatar key={p.id} memberId={p.id} firstName={p.name} hasPhoto={p.hasPhoto} size={22} />)}
+                  <Typography variant="caption" color="text.secondary">
+                    {r.memberNames.slice(0, 3).join(', ')}{r.memberNames.length > 3 ? '…' : ''}
+                  </Typography>
+                </Stack>
+              ) : Array.isArray(r.memberNames) && r.memberNames.length > 0 && (
                 <Typography variant="caption" color="text.secondary">
                   {r.memberNames.slice(0, 3).join(', ')}{r.memberNames.length > 3 ? '…' : ''}
                 </Typography>

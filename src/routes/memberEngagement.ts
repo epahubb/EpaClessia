@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import db from '../lib/db';
 import { ministryCounts } from '../lib/ministryRoster';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
+import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import { groupWithMeetingDays } from '../lib/groupMeetingDays';
 import { toDataUrl } from '../lib/images';
 const router = Router();
@@ -20,7 +21,7 @@ router.get('/groups', handle(async (req: any, res: any) => {
     member ? db('ministry_members').where({ tenantId, memberId: member.id }).select('ministryId') : Promise.resolve([]),
   ]);
   const joined = new Set(links.map((x: any) => x.ministryId));
-  const groupCounts = await db('members').where({ tenantId }).whereNotNull('groupId').groupBy('groupId').select('groupId').count('id as count');
+  const groupCounts = await excludeDeletedMembers(db('members').where({ tenantId }).whereNotNull('groupId'), await memberSupportsSoftDelete(db)).groupBy('groupId').select('groupId').count('id as count');
   const gc = Object.fromEntries(groupCounts.map(x => [x.groupId, Number(x.count)]));
   res.json([...groups.map(g => ({ ...groupWithMeetingDays(g), kind: 'group', type: 'Group', memberCount: gc[g.id] || 0, joined: member?.groupId === g.id, canJoin: false })),
     ...ministries.map(m => ({ ...m, kind: 'ministry', memberCount: counts[m.id] || 0, joined: joined.has(m.id) || member?.ministryId === m.id, canJoin: Boolean(member) }))]);
@@ -61,7 +62,7 @@ router.put('/directory/preferences', handle(async (req: any, res: any) => {
 }));
 router.get('/directory', handle(async (req: any, res: any) => {
   const photoFlag = await memberHasPhotoSelect(db);
-  let query = db('members').where({ tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }).select('id','firstName','lastName','photoUrl','occupation','phone','email','directoryShowPhone','directoryShowEmail');
+  let query = excludeDeletedMembers(db('members').where({ tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }), await memberSupportsSoftDelete(db)).select('id','firstName','lastName','photoUrl','occupation','phone','email','directoryShowPhone','directoryShowEmail');
   if (photoFlag) query = query.select(photoFlag.expression);
   const rows = await query.orderBy('lastName').limit(1000);
   res.json({ data: rows.map(m => ({ id: m.id, name: [m.firstName,m.lastName].join(' '), photoUrl: m.photoUrl, hasPhoto: Boolean(m.hasPhoto), occupation: m.occupation, phone: m.directoryShowPhone ? m.phone : null, email: m.directoryShowEmail ? m.email : null })) });
@@ -73,8 +74,8 @@ router.get('/directory', handle(async (req: any, res: any) => {
  * account cannot reach.
  */
 router.get('/directory/:id/photo', handle(async (req: any, res: any) => {
-  const row = await db('members')
-    .where({ id: req.params.id, tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' })
+  const row = await excludeDeletedMembers(db('members')
+    .where({ id: req.params.id, tenantId: context(req).tenantId, directoryOptIn: true, membershipStatus: 'active' }), await memberSupportsSoftDelete(db))
     .select('photo', 'photoMimeType', 'photoUpdatedAt')
     .first();
   if (!row?.photo) return res.status(404).json({ error: 'This member has no directory photo' });
@@ -90,8 +91,8 @@ router.get('/directory/:id/photo', handle(async (req: any, res: any) => {
 router.get('/members/:id/photo', handle(async (req: any, res: any) => {
   const { tenantId, member: me } = context(req);
   if (!me) return res.status(403).json({ error: 'Your member profile is not linked yet.' });
-  const row = await db('members')
-    .where({ id: req.params.id, tenantId })
+  const row = await excludeDeletedMembers(db('members')
+    .where({ id: req.params.id, tenantId }), await memberSupportsSoftDelete(db))
     .select('id', 'familyId', 'photo', 'photoMimeType', 'directoryOptIn', 'membershipStatus')
     .first();
   if (!row?.photo) return res.status(404).json({ error: 'This member has no photo' });

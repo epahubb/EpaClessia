@@ -36,6 +36,7 @@ import {
 } from '@mui/material';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import churchApi from '../../services/churchApi';
+import MemberAvatar from '../common/MemberAvatar';
 
 type Visit = {
   id: string;
@@ -46,7 +47,9 @@ type Visit = {
   notes?: string | null;
   unitName?: string | null;
   unitType?: string | null;
+  memberId?: string | null;
   memberName?: string | null;
+  hasPhoto?: boolean | null;
 };
 
 /**
@@ -266,7 +269,10 @@ const VisitationsPanel: React.FC = () => {
                     </Stack>
                   </TableCell>
                   <TableCell>
-                    {[v.unitName, v.memberName].filter(Boolean).join(' — ') || '—'}
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      {v.memberId && <MemberAvatar memberId={v.memberId} firstName={v.memberName} hasPhoto={v.hasPhoto} size={28} />}
+                      <span>{[v.unitName, v.memberName].filter(Boolean).join(' — ') || '—'}</span>
+                    </Stack>
                   </TableCell>
                   <TableCell>{v.purpose || '—'}</TableCell>
                   <TableCell align="right">

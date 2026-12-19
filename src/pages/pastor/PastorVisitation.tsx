@@ -13,6 +13,7 @@ import {
   DialogActions,
   TextField,
   MenuItem,
+  Autocomplete,
   CircularProgress,
   Stack,
   Table,
@@ -24,12 +25,16 @@ import {
 } from '@mui/material';
 import { Plus, MapPin, CheckCircle2 } from 'lucide-react';
 import { pastorService } from '../../services/pastorService';
+import { churchApi } from '../../services/churchApi';
+import MemberAvatar from '../../components/common/MemberAvatar';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
 
 interface Visit {
   id: string;
+  memberId?: string | null;
   memberName: string | null;
+  hasPhoto?: boolean;
   visitType: string;
   location: string | null;
   scheduledDate: string | null;
@@ -37,6 +42,8 @@ interface Visit {
   status: string;
   notes: string | null;
 }
+
+type MemberChoice = { id: string; label: string };
 
 const VISIT_TYPES = ['home', 'hospital', 'bereavement', 'prison', 'other'];
 const STATUS_COLORS: Record<string, 'warning' | 'success' | 'default'> = {
@@ -59,7 +66,8 @@ export default function PastorVisitation() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<Toast>({ open: false, message: '', severity: 'success' });
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [form, setForm] = useState({ memberName: '', visitType: 'home', location: '', scheduledDate: '', notes: '' });
+  const [memberChoices, setMemberChoices] = useState<MemberChoice[]>([]);
+  const [form, setForm] = useState({ memberId: '', memberName: '', visitType: 'home', location: '', scheduledDate: '', notes: '' });
 
   const notify = (message: string, severity: Toast['severity'] = 'success') =>
     setToast({ open: true, message, severity });
@@ -77,6 +85,10 @@ export default function PastorVisitation() {
 
   useEffect(() => {
     load();
+    churchApi.getMemberOptions().then((rows: any[]) => setMemberChoices((rows || []).map((m: any) => ({
+      id: m.id,
+      label: [m.firstName, m.lastName].filter(Boolean).join(' ').trim() || m.membershipId || m.id,
+    })))).catch(() => setMemberChoices([]));
   }, []);
 
   const handleCreate = async () => {
@@ -88,7 +100,7 @@ export default function PastorVisitation() {
       await pastorService.recordVisitation(form as any);
       notify('Visit scheduled.');
       setDialogOpen(false);
-      setForm({ memberName: '', visitType: 'home', location: '', scheduledDate: '', notes: '' });
+      setForm({ memberId: '', memberName: '', visitType: 'home', location: '', scheduledDate: '', notes: '' });
       await load();
     } catch (e: any) {
       notify(e?.message || 'Could not schedule visit', 'error');
@@ -151,7 +163,12 @@ export default function PastorVisitation() {
             <TableBody>
               {visits.map((v) => (
                 <TableRow key={v.id} hover>
-                  <TableCell>{v.memberName || '—'}</TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      {v.memberId && <MemberAvatar memberId={v.memberId} firstName={v.memberName} hasPhoto={v.hasPhoto} size={28} />}
+                      <span>{v.memberName || '—'}</span>
+                    </Stack>
+                  </TableCell>
                   <TableCell sx={{ textTransform: 'capitalize' }}>{v.visitType}</TableCell>
                   <TableCell>{v.location || '—'}</TableCell>
                   <TableCell>{fmt(v.scheduledDate)}</TableCell>
@@ -176,7 +193,22 @@ export default function PastorVisitation() {
         <DialogTitle>Schedule a visit</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
-            <TextField label="Member / person" required fullWidth value={form.memberName} onChange={(e) => setForm({ ...form, memberName: e.target.value })} />
+            <Autocomplete
+              freeSolo
+              options={memberChoices}
+              value={memberChoices.find((choice) => choice.id === form.memberId) || form.memberName || ''}
+              inputValue={form.memberName}
+              getOptionLabel={(option: any) => typeof option === 'string' ? option : option.label}
+              isOptionEqualToValue={(option: any, value: any) => option.id === value?.id}
+              onChange={(_event, value: any) => {
+                if (value && typeof value === 'object') setForm((f) => ({ ...f, memberId: value.id, memberName: value.label }));
+                else setForm((f) => ({ ...f, memberId: '', memberName: typeof value === 'string' ? value : '' }));
+              }}
+              onInputChange={(_event, value, reason) => {
+                if (reason === 'input') setForm((f) => ({ ...f, memberName: value, memberId: '' }));
+              }}
+              renderInput={(params) => <TextField {...params} label="Member / person" required fullWidth helperText="Choose a registered member to show their photo, or type a name." />}
+            />
             <TextField select label="Visit type" fullWidth value={form.visitType} onChange={(e) => setForm({ ...form, visitType: e.target.value })}>
               {VISIT_TYPES.map((t) => (
                 <MenuItem key={t} value={t} sx={{ textTransform: 'capitalize' }}>

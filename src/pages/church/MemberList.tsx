@@ -607,6 +607,7 @@ export const MemberList: React.FC = () => {
         }}
         updateRow={churchApi.updateMember}
         deleteRow={churchApi.deleteMember}
+        deleteConfirmText="Move this member to Deleted members? They will disappear from church lists and reports, and a platform super admin can restore or permanently delete them."
         addLabel="Add Member"
         emptyText="No members yet. Click Add Member to register your first member."
         onDialogOpen={(row) => { void prepareGroupOptions(row); }}

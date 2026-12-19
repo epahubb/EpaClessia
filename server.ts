@@ -69,6 +69,7 @@ import { isKnownDenomination, normalizeDenomination } from './src/lib/denominati
 import { verifyWebhookSignature, verifiedPaymentMatches } from './src/services/paystack';
 import { getPlatformGateway } from './src/lib/platformSettings';
 import { churchBlocksAccess, CHURCH_UNAVAILABLE_MESSAGE } from './src/lib/accountAccess';
+import { memberSupportsSoftDelete } from './src/lib/memberSoftDelete';
 
 async function startServer() {
   // Fail fast on an insecure or incomplete production configuration BEFORE we
@@ -1650,8 +1651,11 @@ async function startServer() {
       const allTenants = await db('tenants').whereNot('status', 'deleted').select('*').catch(() => [] as any[]);
       const mrr = allTenants.filter((t: any) => t.status === 'active').reduce((acc: number, t: any) => acc + (priceMap[t.planId] || 0), 0);
 
-      // Real member count.
-      const membersCount = await db('members').count('id as count').first().catch(() => ({ count: 0 }));
+      // Real member count, excluding soft-deleted member records.
+      const softDelete = await memberSupportsSoftDelete(db);
+      let membersCountQuery = db('members');
+      if (softDelete) membersCountQuery = membersCountQuery.whereNull('deletedAt');
+      const membersCount = await membersCountQuery.count('id as count').first().catch(() => ({ count: 0 }));
 
       const recentRegistrations = allTenants
         .slice()
@@ -1675,7 +1679,9 @@ async function startServer() {
       // Trailing 12-month cumulative growth for churches + members.
       const keys: string[] = [];
       for (let i = 11; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); keys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
-      const memberRows = await db('members').select('createdAt').catch(() => [] as any[]);
+      let memberRowsQuery = db('members').select('createdAt');
+      if (softDelete) memberRowsQuery = memberRowsQuery.whereNull('deletedAt');
+      const memberRows = await memberRowsQuery.catch(() => [] as any[]);
       const cumulative = (rows: any[], field: string) => keys.map((key) => { const [y, m] = key.split('-').map(Number); const end = new Date(y, m, 1).getTime(); return rows.filter((r) => { const t = new Date(r[field]).getTime(); return !isNaN(t) && t < end; }).length; });
       const churchCum = cumulative(allTenants, 'createdAt');
       const memberCum = cumulative(memberRows, 'createdAt');

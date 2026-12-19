@@ -594,6 +594,14 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
   await addColumn(db, 'members', 'engagementLocked', (t) => t.boolean('engagementLocked').defaultTo(false));
 
   /* ---------------------------------------------------------------- */
+  /* Member soft delete                                               */
+  /* ---------------------------------------------------------------- */
+  // A deleted member disappears from every church workspace, but the row is
+  // kept so a super admin can restore it or purge it permanently.
+  await addColumn(db, 'members', 'deletedAt', (t) => t.timestamp('deletedAt'));
+  await addColumn(db, 'members', 'deletedBy', (t) => t.string('deletedBy'));
+
+  /* ---------------------------------------------------------------- */
   /* Church-defined giving / finance purposes                         */
   /* ---------------------------------------------------------------- */
   if (!(await db.schema.hasTable('finance_purposes'))) {
