@@ -2,6 +2,7 @@ import { Router, Response, NextFunction } from 'express';
 import db from '../lib/db';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { memberSupportsSoftDelete } from '../lib/memberSoftDelete';
+import { findMatchingMember } from '../lib/ministryMemberLinks';
 import { AuthRequest } from '../middleware/auth';
 
 /**
@@ -51,12 +52,13 @@ const role = (req: AuthRequest): string => (req as any).dbUser?.role || req.user
 const isPrivileged = (req: AuthRequest): boolean =>
   ['SUPER_ADMIN', 'CHURCH_ADMIN', 'PASTOR'].includes(role(req));
 
-/** Exclude roster links whose member was soft deleted by a church admin. */
+/** Exclude roster links whose linked member is deleted, missing, or soft deleted. */
 function activeRosterLinks(query: any, tenantId: string, supported: boolean) {
-  if (supported) {
-    query.whereNotIn('memberId', db('members').where({ tenantId }).whereNotNull('deletedAt').select('id'));
-  }
-  return query;
+  let members = db('members').where({ tenantId }).select('id');
+  if (supported) members = members.whereNull('deletedAt');
+  return query.where(function () {
+    this.whereNull('memberId').orWhereIn('memberId', members);
+  });
 }
 
 router.use(resolveTenant);
@@ -215,17 +217,22 @@ router.get('/ministries/:id/members', async (req: AuthRequest, res) => {
     const ministry = await requireMinistry(req, res, req.params.id);
     if (!ministry) return;
     const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    const softDelete = await memberSupportsSoftDelete(db);
     let rosterQuery = db('ministry_members as mm')
       .leftJoin('members as m', function () {
         this.on('m.id', '=', 'mm.memberId').andOn('m.tenantId', '=', 'mm.tenantId');
       })
       .where({ 'mm.tenantId': tid(req), 'mm.ministryId': req.params.id })
       .select('mm.*');
-    if (await memberSupportsSoftDelete(db)) {
-      rosterQuery = rosterQuery.where(function () {
-        this.whereNull('m.deletedAt').orWhereNull('mm.memberId');
+    rosterQuery = rosterQuery.where(function () {
+      // Manually added team members have no linked account. Linked rows must
+      // point at a real active (or when the column exists, non-deleted) member.
+      this.whereNull('mm.memberId');
+      this.orWhere(function () {
+        this.whereNotNull('m.id');
+        if (softDelete) this.whereNull('m.deletedAt');
       });
-    }
+    });
     if (photoFlag) rosterQuery = rosterQuery.select(photoFlag.expression);
     const members = await rosterQuery
       .orderBy('mm.name', 'asc')
@@ -245,13 +252,27 @@ router.post('/ministries/:id/members', async (req: AuthRequest, res) => {
     if (!name || !String(name).trim()) {
       return res.status(400).json({ error: 'Member name is required' });
     }
+    const tenantId = tid(req);
+    let resolvedMemberId = memberId || null;
+    let displayName = String(name).trim();
+    if (!resolvedMemberId) {
+      const tenantMembers = await db('members')
+        .where({ tenantId })
+        .limit(5000)
+        .select('id', 'firstName', 'lastName', 'email', 'phone');
+      const matched = findMatchingMember(tenantMembers as any[], { name: displayName, email, phone });
+      if (matched) {
+        resolvedMemberId = matched.id;
+        displayName = [matched.firstName, matched.lastName].filter(Boolean).join(' ').trim().replace(/\s+/g, ' ') || displayName;
+      }
+    }
     const now = new Date();
     const record = {
       id: genId('mmem'),
-      tenantId: tid(req),
+      tenantId,
       ministryId: req.params.id,
-      memberId: memberId || null,
-      name: String(name).trim(),
+      memberId: resolvedMemberId,
+      name: displayName,
       role: memberRole || 'member',
       status: status || 'active',
       phone: phone || null,

@@ -22,7 +22,10 @@ export async function memberSupportsSoftDelete(database: Knex): Promise<boolean>
   } catch {
     present = false;
   }
-  deletedColumnCache.set(key, present);
+  // Only cache a positive result: the server may accept requests while startup
+  // migrations are still adding the column, so a transient false must be
+  // re-checked next time rather than disabling soft-delete filters forever.
+  if (present) deletedColumnCache.set(key, true);
   return present;
 }
 
