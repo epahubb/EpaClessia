@@ -24,18 +24,14 @@ router.get('/groups', handle(async (req: any, res: any) => {
   const groupCounts = await excludeDeletedMembers(db('members').where({ tenantId }).whereNotNull('groupId'), await memberSupportsSoftDelete(db)).groupBy('groupId').select('groupId').count('id as count');
   const gc = Object.fromEntries(groupCounts.map(x => [x.groupId, Number(x.count)]));
   res.json([...groups.map(g => ({ ...groupWithMeetingDays(g), kind: 'group', type: 'Group', memberCount: gc[g.id] || 0, joined: member?.groupId === g.id, canJoin: false })),
-    ...ministries.map(m => ({ ...m, kind: 'ministry', memberCount: counts[m.id] || 0, joined: joined.has(m.id) || member?.ministryId === m.id, canJoin: Boolean(member) }))]);
+    ...ministries.map(m => ({ ...m, kind: 'ministry', memberCount: counts[m.id] || 0, joined: joined.has(m.id) || member?.ministryId === m.id, canJoin: false }))]);
 }));
-for (const action of ['join', 'leave']) router.post('/groups/:id/'+action, handle(async (req: any, res: any) => {
-  const { tenantId, member } = context(req); if (!member) return res.status(409).json({ error: 'Ask your administrator to link your member profile first.' });
-  const ministry = await db('ministries').where({ id: req.params.id, tenantId, status: 'active' }).first();
-  if (!ministry) return res.status(404).json({ error: 'Active ministry not found. Group assignments are managed by your administrator.' });
-  await db.transaction(async trx => {
-    await trx('members').where({ id: member.id, tenantId }).forUpdate().first();
-    const match = { tenantId, memberId: member.id, ministryId: ministry.id };
-    if (action === 'leave') { await trx('ministry_members').where(match).delete(); if (member.ministryId === ministry.id) await trx('members').where({ id: member.id, tenantId }).update({ ministryId: null }); }
-    else if (!await trx('ministry_members').where(match).first()) await trx('ministry_members').insert({ id: randomUUID(), ...match, name: [member.firstName, member.lastName].join(' '), role: 'member', status: 'active', joinedAt: new Date(), createdAt: new Date() });
-  }); res.json({ success: true });
+/**
+ * Group and ministry assignments are administrator-managed. Members may view
+ * where they belong, but cannot add or remove themselves from a ministry.
+ */
+for (const action of ['join', 'leave']) router.post('/groups/:id/' + action, handle(async (_req: any, res: any) => {
+  res.status(403).json({ error: 'Only a church administrator can change your group or ministry assignment.' });
 }));
 router.get('/sermons', handle(async (req: any, res: any) => res.json({ data: await db('sermons').where({ tenantId: context(req).tenantId, published: true }).orderBy('date', 'desc').orderBy('createdAt', 'desc').limit(200) })));
 const publicPrayer = (p: any) => ({ id: p.id, requesterName: p.requesterName, request: p.request, category: p.category, status: p.status, isPrivate: p.isPrivate, createdAt: p.createdAt });

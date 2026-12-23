@@ -91,15 +91,6 @@ export const memberEngagementService = {
     const res = await api.get<MemberGroup[]>('/member/groups');
     return res.data;
   },
-  joinGroup: async (id: string) => {
-    const res = await api.post(`/member/groups/${id}/join`);
-    return res.data;
-  },
-  leaveGroup: async (id: string) => {
-    const res = await api.post(`/member/groups/${id}/leave`);
-    return res.data;
-  },
-
   // Sermons
   getSermons: async (): Promise<Sermon[]> => {
     const res = await api.get<{ data: Sermon[] }>('/member/sermons');

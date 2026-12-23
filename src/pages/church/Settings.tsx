@@ -117,7 +117,7 @@ export const ChurchSettingsPage: React.FC = () => {
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             A group that still has members cannot be deleted — move them first, or mark the
             group inactive, which keeps it on existing members without offering it for new ones.
-            This is separate from ministries, which a member may join several of. Choose an active member account as leader to enable its Group Leader portal; a typed name alone does not grant access.
+            This is separate from ministries, where assignments are managed by the church administrator. Choose an active member account as leader to promote them to Group Leader and enable the Group Leader portal.
           </Typography>
         </CardContent></Card>
         <CrudTable
@@ -132,7 +132,7 @@ export const ChurchSettingsPage: React.FC = () => {
           fields={[
             { name: 'name', label: 'Group name', required: true, helperText: 'For example: Zone A, Grace Cell, Northside Fellowship.' },
             { name: 'description', label: 'Description', type: 'textarea' },
-            { name: 'leaderId', label: 'Group leader account', type: 'select', options: [{ value: '', label: 'Not assigned' }, ...leaders], helperText: 'First create or change an active account to Group Leader under Users & Permissions, then assign it here. One leader may care for several groups.' },
+            { name: 'leaderId', label: 'Group leader', type: 'select', options: [{ value: '', label: 'Not assigned' }, ...leaders], helperText: 'Choose an active member account. Saving promotes a member to Group Leader and enables the Group Leader portal. One leader may care for several groups.' },
             { name: 'meetingDays', label: 'Meeting days', type: 'multiselect', options: dayOpts, helperText: 'Select all days this group meets.' },
             { name: 'meetingTime', label: 'Meeting time' },
             { name: 'location', label: 'Meeting location' },

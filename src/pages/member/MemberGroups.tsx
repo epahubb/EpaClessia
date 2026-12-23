@@ -5,7 +5,6 @@ import {
   Grid,
   Card,
   CardContent,
-  CardActions,
   Button,
   Chip,
   Snackbar,
@@ -15,7 +14,7 @@ import {
   TextField,
   InputAdornment,
 } from '@mui/material';
-import { Users, MapPin, Clock, Search, LogIn, LogOut } from 'lucide-react';
+import { Users, MapPin, Clock, Search } from 'lucide-react';
 import { memberEngagementService, MemberGroup } from '../../services/memberEngagementService';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
@@ -23,7 +22,6 @@ type Toast = { open: boolean; message: string; severity: 'success' | 'error' | '
 export default function MemberGroups() {
   const [groups, setGroups] = useState<MemberGroup[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<Toast>({ open: false, message: '', severity: 'success' });
 
@@ -45,24 +43,6 @@ export default function MemberGroups() {
   useEffect(() => {
     load();
   }, []);
-
-  const toggle = async (g: MemberGroup) => {
-    setBusyId(g.id);
-    try {
-      if (g.joined) {
-        await memberEngagementService.leaveGroup(g.id);
-        notify(`You left ${g.name}.`, 'info');
-      } else {
-        await memberEngagementService.joinGroup(g.id);
-        notify(`You joined ${g.name}!`, 'success');
-      }
-      load();
-    } catch {
-      notify('Action failed. Please try again.', 'error');
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const filtered = groups.filter((g) =>
     [g.name, g.description, g.type].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase()),
@@ -94,6 +74,10 @@ export default function MemberGroups() {
           sx={{ minWidth: 240 }}
         />
       </Stack>
+
+      <Alert severity="info" sx={{ mb: 2 }}>
+        Your group and ministry assignments are managed by your church administrator. Contact the church office to be added to or removed from a group or ministry.
+      </Alert>
 
       <Button onClick={load} disabled={loading} sx={{ mb: 2 }}>Refresh groups</Button>
       {loading ? (
@@ -148,20 +132,15 @@ export default function MemberGroups() {
                         {g.memberCount} member(s)
                       </Typography>
                     </Stack>
+                    <Chip
+                      size="small"
+                      variant={g.joined ? 'filled' : 'outlined'}
+                      color={g.joined ? 'success' : 'default'}
+                      label={g.joined ? (g.kind === 'ministry' ? 'Assigned ministry' : 'Assigned group') : 'Not assigned'}
+                      sx={{ alignSelf: 'flex-start', mt: 0.5 }}
+                    />
                   </Stack>
                 </CardContent>
-                <CardActions sx={{ p: 2, pt: 0 }}>
-                  <Button
-                    fullWidth
-                    variant={g.joined ? 'outlined' : 'contained'}
-                    color={g.joined ? 'inherit' : 'primary'}
-                    startIcon={g.joined ? <LogOut size={16} /> : <LogIn size={16} />}
-                    disabled={busyId === g.id || g.canJoin === false}
-                    onClick={() => toggle(g)}
-                  >
-                    {g.canJoin === false ? (g.joined ? 'Assigned group' : 'Ask admin to assign') : busyId === g.id ? 'Working…' : g.joined ? 'Leave' : 'Join'}
-                  </Button>
-                </CardActions>
               </Card>
             </Grid>
           ))}

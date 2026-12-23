@@ -23,16 +23,24 @@ export const Ministries: React.FC = () => {
   const [selected, setSelected] = useState<any>(null);
   const [selectedGroup, setSelectedGroup] = useState<any>(null);
   const [membersFor, setMembersFor] = useState<{ type: 'ministry' | 'department' | 'group'; unit: any } | null>(null);
-  const [leaders, setLeaders] = useState<any[]>([]);
-  const loadLeaders = () => { churchApi.getUsers().then(rows => setLeaders(rows.filter((u: any) => ['MEMBER','GROUP_LEADER'].includes(u.role) && u.status === 'active').map((u: any) => ({ value: u.uid, label: u.name || u.email })))).catch(() => {}); };
+  const [groupLeaders, setGroupLeaders] = useState<any[]>([]);
+  const [ministryLeaders, setMinistryLeaders] = useState<any[]>([]);
+  const toOption = (u: any) => ({ value: u.uid || u.id, label: u.name || u.email || u.uid });
+  const loadLeaders = () => {
+    churchApi.getUsers().then(rows => {
+      const active = (rows || []).filter((u: any) => u.status === 'active');
+      setGroupLeaders(active.filter((u: any) => ['MEMBER', 'GROUP_LEADER'].includes(u.role)).map(toOption));
+      setMinistryLeaders(active.filter((u: any) => ['MEMBER', 'MINISTRY_LEADER'].includes(u.role)).map(toOption));
+    }).catch(() => {});
+  };
   useEffect(loadLeaders, []);
-  const groupFields: any[] = [{ name: 'name', label: 'Group name', required: true }, { name: 'description', label: 'Description', type: 'textarea' }, { name: 'leaderId', label: 'Group leader account', type: 'select', options: [{ value: '', label: 'Unassigned' }, ...leaders], helperText: 'Choosing a member account grants its assigned-group leader portal. A descriptive position or name alone does not grant access.' }, { name: 'meetingDays', label: 'Meeting days', type: 'multiselect', options: dayOpts }, { name: 'meetingTime', label: 'Meeting time' }, { name: 'location', label: 'Location' }, { name: 'active', label: 'Active', type: 'checkbox', defaultValue: true }];
+  const groupFields: any[] = [{ name: 'name', label: 'Group name', required: true }, { name: 'description', label: 'Description', type: 'textarea' }, { name: 'leaderId', label: 'Group leader', type: 'select', options: [{ value: '', label: 'Unassigned' }, ...groupLeaders], helperText: 'Choose an active member account. Saving promotes a member to Group Leader and enables their Group Leader portal for this group.' }, { name: 'meetingDays', label: 'Meeting days', type: 'multiselect', options: dayOpts }, { name: 'meetingTime', label: 'Meeting time' }, { name: 'location', label: 'Location' }, { name: 'active', label: 'Active', type: 'checkbox', defaultValue: true }];
   const [tab, setTab] = useState(0);
   const type = tabs[tab].type;
   const fields: any[] = [
     { name: 'name', label: 'Name', required: true },
     { name: 'description', label: 'Description', type: 'textarea' },
-    { name: 'leaderName', label: 'Leader' },
+    { name: 'leaderId', label: 'Ministry leader', type: 'select', options: [{ value: '', label: 'Unassigned' }, ...ministryLeaders], helperText: 'Choose an active member account. Saving promotes a member to Ministry Leader and enables the Ministry Leader portal for this ministry.' },
     { name: 'meetingDay', label: 'Meeting day', type: 'select', options: dayOpts },
     { name: 'meetingTime', label: 'Meeting time' },
     { name: 'location', label: 'Location' },

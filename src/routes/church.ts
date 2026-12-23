@@ -360,6 +360,20 @@ async function groupLeaderAccount(tenantId: string, uid: unknown) {
   return db('users').where({ uid: String(uid), tenantId, status: 'active' }).whereIn('role', ['MEMBER','GROUP_LEADER']).select('uid', 'name', 'role').first();
 }
 
+async function ministryLeaderAccount(tenantId: string, uid: unknown) {
+  if (!uid) return null;
+  return db('users').where({ uid: String(uid), tenantId, status: 'active' }).whereIn('role', ['MEMBER', 'MINISTRY_LEADER']).select('uid', 'name', 'role').first();
+}
+
+/** Promote a member account when an administrator assigns it to lead a unit. */
+async function promoteMemberAccountRole(trx: any, tenantId: string, leader: any, role: 'GROUP_LEADER' | 'MINISTRY_LEADER') {
+  if (!leader || leader.role !== 'MEMBER') return;
+  await trx('users').where({ uid: leader.uid, tenantId, role: 'MEMBER' }).update({ role });
+  if (await trx.schema.hasTable('user_tenant_roles')) {
+    await trx('user_tenant_roles').where({ userId: leader.uid, tenantId }).update({ role });
+  }
+}
+
 router.post('/groups', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: AuthRequest, res) => {
   let meetingDays: string[];
   try { meetingDays = normalizeMeetingDays(req.body?.meetingDays ?? req.body?.meetingDay); }
@@ -397,7 +411,7 @@ router.post('/groups', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: AuthRe
     };
     await db.transaction(async trx => {
       await trx('church_groups').insert(group);
-      if (leader?.role === 'MEMBER') { await trx('users').where({ uid: leader.uid, tenantId: tid(req), role: 'MEMBER' }).update({ role: 'GROUP_LEADER' }); await trx('user_tenant_roles').where({ userId: leader.uid, tenantId: tid(req) }).update({ role: 'GROUP_LEADER' }); }
+      await promoteMemberAccountRole(trx, tid(req)!, leader, 'GROUP_LEADER');
     });
     // `memberCount` is part of the shape the groups table renders, so a newly
     // created group comes back in the same shape as a listed one.
@@ -442,7 +456,7 @@ router.put('/groups/:id', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: Aut
     if (Object.keys(updates).length) {
       await db.transaction(async trx => {
         await trx('church_groups').where({ id: req.params.id, tenantId }).update(updates);
-        if (chosenLeader?.role === 'MEMBER') { await trx('users').where({ uid: chosenLeader.uid, tenantId, role: 'MEMBER' }).update({ role: 'GROUP_LEADER' }); await trx('user_tenant_roles').where({ userId: chosenLeader.uid, tenantId }).update({ role: 'GROUP_LEADER' }); }
+        await promoteMemberAccountRole(trx, tenantId, chosenLeader, 'GROUP_LEADER');
       });
     }
 
@@ -5345,6 +5359,18 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
   router.post(basePath, requireRole(...writeRoles), async (req: AuthRequest, res) => {
     try {
       let body = { ...(req.body || {}) };
+      let ministryLeader: any = null;
+      // A ministry or department leader must be an active member/leader account
+      // in this church; the display name is derived from the account.
+      if (table === 'ministries' && 'leaderId' in body) {
+        const rawLeaderId = body.leaderId ? String(body.leaderId) : '';
+        ministryLeader = rawLeaderId ? await ministryLeaderAccount(tid(req)!, rawLeaderId) : null;
+        if (rawLeaderId && !ministryLeader) {
+          return res.status(400).json({ error: 'Choose an active member or Ministry Leader account from this church.' });
+        }
+        body.leaderId = ministryLeader?.uid || null;
+        body.leaderName = ministryLeader?.name || null;
+      }
       // A pledge is always owned by a real member of this church. The server
       // resolves the display name from the member record instead of trusting a
       // free-text name supplied by the browser.
@@ -5362,7 +5388,14 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
       if (problem) return res.status(400).json({ error: problem });
       const row: any = { id: genId(opts.idPrefix), tenantId: tid(req), ...coerce(body), createdAt: new Date() };
       if (opts.fields.includes('recordedBy')) row.recordedBy = req.user?.uid || null;
-      await db(table).insert(row);
+      if (table === 'ministries' && ministryLeader?.role === 'MEMBER') {
+        await db.transaction(async trx => {
+          await trx(table).insert(row);
+          await promoteMemberAccountRole(trx, tid(req)!, ministryLeader, 'MINISTRY_LEADER');
+        });
+      } else {
+        await db(table).insert(row);
+      }
       await logActivity(req, 'create', table, row.id);
       res.status(201).json(row);
     } catch (e: any) {
@@ -5381,6 +5414,16 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
       const existing = await db(table).where({ id: (req as any).params.id, tenantId: tid(req) }).first();
       if (!existing) return res.status(404).json({ error: 'Not found' });
       let body = { ...(req.body || {}) };
+      let chosenMinisterLeader: any = null;
+      if (table === 'ministries' && 'leaderId' in body) {
+        const rawLeaderId = body.leaderId ? String(body.leaderId) : '';
+        chosenMinisterLeader = rawLeaderId ? await ministryLeaderAccount(tid(req)!, rawLeaderId) : null;
+        if (rawLeaderId && !chosenMinisterLeader) {
+          return res.status(400).json({ error: 'Choose an active member or Ministry Leader account from this church.' });
+        }
+        body.leaderId = chosenMinisterLeader?.uid || null;
+        body.leaderName = chosenMinisterLeader?.name || null;
+      }
       if (table === 'pledges' && ('memberId' in body || !existing.memberId)) {
         const memberId = body.memberId || existing.memberId;
         const member = memberId
@@ -5395,7 +5438,15 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
       if (body.ministryId && !await db('ministries').where({ id: body.ministryId, tenantId: tid(req) }).first()) return res.status(400).json({ error: 'Choose a ministry from this church.' });
       const problem = checkBody({ ...existing, ...body });
       if (problem) return res.status(400).json({ error: problem });
-      await db(table).where({ id: (req as any).params.id, tenantId: tid(req) }).update(coerce(body, existing));
+      const patch = coerce(body, existing);
+      if (table === 'ministries' && chosenMinisterLeader?.role === 'MEMBER') {
+        await db.transaction(async trx => {
+          await trx(table).where({ id: (req as any).params.id, tenantId: tid(req) }).update(patch);
+          await promoteMemberAccountRole(trx, tid(req)!, chosenMinisterLeader, 'MINISTRY_LEADER');
+        });
+      } else {
+        await db(table).where({ id: (req as any).params.id, tenantId: tid(req) }).update(patch);
+      }
       await logActivity(req, 'update', table, (req as any).params.id);
       res.json({ success: true });
     } catch (e: any) {

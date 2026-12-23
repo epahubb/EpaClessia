@@ -250,18 +250,16 @@ export const MemberList: React.FC = () => {
     let cancelled = false;
 
     (async () => {
-      // Each list fails independently: a church with no ministries yet should
-      // still be able to register a member.
-      if (wants('ministries')) {
-        try {
-          const rows = await churchApi.getMinistries();
-          if (!cancelled) {
-            setMinistries(
-              (rows || []).map((m: any) => ({ value: m.id, label: m.name || 'Untitled ministry' })),
-            );
-          }
-        } catch { /* leave empty; the hint below explains why */ }
-      }
+      // Ministry assignment is an administrator responsibility for every
+      // church, regardless of which optional profile sections its denomination uses.
+      try {
+        const rows = await churchApi.getMinistries();
+        if (!cancelled) {
+          setMinistries(
+            (rows || []).map((m: any) => ({ value: m.id, label: m.name || 'Untitled ministry' })),
+          );
+        }
+      } catch { /* leave empty; the hint below explains why */ }
       if (wants('office')) {
         try {
           const names = await churchApi.getOfficeOptions();
@@ -327,22 +325,20 @@ export const MemberList: React.FC = () => {
 
   const extendedFields: CrudField[] = [];
 
-  // 1. Assigned ministries. The options are the ministries the church admin
-  //    created under Ministries & Groups, and a member can serve in several.
-  if (wants('ministries')) {
-    extendedFields.push(
-      { name: 'sec_ministry', label: 'Ministry', type: 'section' },
-      {
-        name: 'ministryIds',
-        label: 'Assigned ministries',
-        type: 'multiselect',
-        options: ministries,
-        helperText: ministries.length
-          ? 'A member can serve in more than one ministry.'
-          : 'No ministries yet — create them under Ministries & Groups first.',
-      },
-    );
-  }
+  // 1. Assigned ministries. Only administrators can change this; it is not
+  //    member-editable in the member portal. A member can serve in several.
+  extendedFields.push(
+    { name: 'sec_ministry', label: 'Ministry assignment (admin-managed)', type: 'section' },
+    {
+      name: 'ministryIds',
+      label: 'Assigned ministries',
+      type: 'multiselect',
+      options: ministries,
+      helperText: ministries.length
+        ? 'Only church administrators can add or remove a member from ministries. A member can serve in more than one.'
+        : 'No ministries yet — create them under Ministries & Groups first.',
+    },
+  );
 
   // 2. Office held, from the list the church spelt out in Settings > Offices.
   if (wants('office')) {
@@ -583,11 +579,11 @@ export const MemberList: React.FC = () => {
         verification instead by turning off immediate sign-in.
       </Typography>
 
-      {wants('ministries') && ministries.length === 0 && (
+      {ministries.length === 0 && (
         <Stack sx={{ mb: 2 }}>
           <Alert severity="info">
             You have no ministries yet. Create them under <strong>Ministries &amp; Groups</strong> and they will
-            appear here for members to be assigned to.
+            appear here for administrators to assign members to.
           </Alert>
         </Stack>
       )}

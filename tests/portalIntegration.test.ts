@@ -64,7 +64,7 @@ test('portal integration: ministries, member features, and assigned group tools 
     await sql.schema.createTable('audit_logs',x=>{x.increments('id');for(const f of ['adminUid','action','resource','resourceId','ipAddress','userAgent'])x.string(f);x.timestamp('createdAt');});
     await sql.schema.createTable('church_activity_log',x=>{x.increments('id');for(const f of ['tenantId','userId','userName','action','entity','entityId','details','ipAddress'])x.string(f);x.timestamp('createdAt');});
     await sql('tenants').insert([{id:'a',name:'Grace Church',status:'active'},{id:'b',name:'Other Church',status:'active'}]);
-    const accounts=[{uid:'super',tenantId:'platform',role:'SUPER_ADMIN',name:'Platform Admin'},{uid:'secretary',tenantId:'a',role:'SECRETARY',name:'Secretary'},{uid:'minleader',tenantId:'a',role:'MINISTRY_LEADER',name:'Ministry Leader'},{uid:'finance',tenantId:'a',role:'FINANCE',name:'Accountant'},{uid:'admin',tenantId:'a',role:'CHURCH_ADMIN',name:'Admin'},{uid:'member',tenantId:'a',role:'MEMBER',name:'Ama',memberId:'m1'},{uid:'leader',tenantId:'a',role:'GROUP_LEADER',name:'Leader',memberId:'m2'}].map(x=>({...x,status:'active'}));await sql('users').insert(accounts);
+    const accounts=[{uid:'super',tenantId:'platform',role:'SUPER_ADMIN',name:'Platform Admin'},{uid:'secretary',tenantId:'a',role:'SECRETARY',name:'Secretary'},{uid:'minleader',tenantId:'a',role:'MINISTRY_LEADER',name:'Ministry Leader'},{uid:'finance',tenantId:'a',role:'FINANCE',name:'Accountant'},{uid:'admin',tenantId:'a',role:'CHURCH_ADMIN',name:'Admin'},{uid:'member',tenantId:'a',role:'MEMBER',name:'Ama',memberId:'m1'},{uid:'candidate',tenantId:'a',role:'MEMBER',name:'Ministry Candidate'},{uid:'leader',tenantId:'a',role:'GROUP_LEADER',name:'Leader',memberId:'m2'}].map(x=>({...x,status:'active'}));await sql('users').insert(accounts);
     await sql('members').insert([{id:'m1',tenantId:'a',firstName:'Ama',lastName:'Member',membershipId:'000001',ministryId:'min1',groupId:'g1',email:'ama@example.test',phone:'000',membershipStatus:'active',directoryOptIn:true,directoryShowPhone:false,directoryShowEmail:true},{id:'m2',tenantId:'a',firstName:'Kojo',lastName:'Member',membershipId:'000002',groupId:'g1',membershipStatus:'active'},{id:'m3',tenantId:'b',firstName:'Foreign',lastName:'Member',groupId:'g2',directoryOptIn:true,membershipStatus:'active'}]);
     await sql('ministries').insert([{id:'min1',tenantId:'a',name:'Youth',leaderId:'minleader',type:'ministry',status:'active',memberCount:99},{id:'min2',tenantId:'a',name:'Choir',type:'ministry',status:'active'},{id:'foreign',tenantId:'b',name:'Other Youth',status:'active'}]);
     await sql('ministry_members').insert([{id:'link1',tenantId:'a',memberId:'m1',ministryId:'min1'},{id:'stale',tenantId:'a',memberId:'deleted',ministryId:'min1'}]);
@@ -84,7 +84,23 @@ test('portal integration: ministries, member features, and assigned group tools 
     await t.test('derived counts deduplicate links and exclude deleted profiles',async()=>{assert.equal((await ministryCounts(sql,'a')).min1,1);const r=await request('/church/ministries','admin');assert.equal(r.status,200);assert.equal(r.body.data.find((m:any)=>m.id==='min1').memberCount,1);});
     await t.test('ministry side panel scopes roster, attendance, finances and currencies',async()=>{const r=await request('/church/ministries/min1/overview?from=2026-10-01&to=2026-10-02','admin');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.members.length,1);assert.equal(r.body.members[0].attendance.present,1);assert.equal(r.body.members[0].attendance.absent,0);assert.equal(r.body.totals[0].net,70.11);assert.equal(r.body.events.length,1);assert.equal((await request('/church/ministries/foreign/overview','admin')).status,404);assert.equal((await request('/church/ministries/min1/overview','leader')).status,403);});
     await t.test('member groups load both units without exposing another church',async()=>{const r=await request('/member/groups');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.length,3);assert.equal(r.body.find((g:any)=>g.id==='g1').joined,true);assert.equal(r.body.some((g:any)=>g.id==='g2'),false);});
-    await t.test('join and leave persist and immediately alter count; foreign joins rejected',async()=>{assert.equal((await request('/member/groups/min2/join','member',{})).status,200);assert.equal((await request('/member/groups/min2/join','member',{})).status,200);assert.equal((await ministryCounts(sql,'a')).min2,1);assert.equal((await request('/member/groups/foreign/join','member',{})).status,404);assert.equal((await request('/member/groups/min2/leave','member',{})).status,200);assert.equal((await ministryCounts(sql,'a')).min2,undefined);});
+    await t.test('members cannot change their own ministry; administrators manage assignments',async()=>{
+      assert.equal((await request('/member/groups/min2/join','member',{})).status,403);
+      assert.equal((await request('/member/groups/min2/leave','member',{})).status,403);
+      assert.equal((await ministryCounts(sql,'a')).min2,undefined);
+      const view=await request('/member/groups');
+      assert.equal(view.body.every((unit:any)=>unit.canJoin===false),true);
+      const assigned=await request('/church/members/m1','admin',{ministryIds:['min2']},'PUT');
+      assert.equal(assigned.status,200,JSON.stringify(assigned.body));
+      assert.equal((await ministryCounts(sql,'a')).min2,1);
+      const after=await request('/member/groups');
+      assert.equal(after.body.find((unit:any)=>unit.id==='min2').joined,true);
+      assert.equal(after.body.find((unit:any)=>unit.id==='min2').canJoin,false);
+      const restored=await request('/church/members/m1','admin',{ministryIds:['min1']},'PUT');
+      assert.equal(restored.status,200,JSON.stringify(restored.body));
+      assert.equal((await ministryCounts(sql,'a')).min2,undefined);
+      assert.equal((await ministryCounts(sql,'a')).min1,1);
+    });
     await t.test('published admin sermon appears in member library, draft stays private',async()=>{const r=await request('/church/sermons','admin',{title:'Hope',videoUrl:'https://example.test/sermon',published:true});assert.equal(r.status,201);await request('/church/sermons','admin',{title:'Draft',published:false});await sql('sermons').insert({id:'foreign-sermon',tenantId:'b',title:'Foreign',published:true});const list=await request('/member/sermons');assert.deepEqual(list.body.data.map((s:any)=>s.title),['Hope']);assert.equal((await request('/church/sermons','admin',{title:'Unsafe',videoUrl:'javascript:alert(1)'})).status,400);});
     await t.test('prayer privacy and directory consent are enforced',async()=>{await request('/member/prayers','member',{request:'Private prayer',isPrivate:true});await request('/member/prayers','leader',{request:'Public prayer',anonymous:true});const r=await request('/member/prayers');assert.equal(r.body.mine.length,1);assert.equal(r.body.wall.length,1);assert.equal(r.body.wall[0].requesterName,'Anonymous');const other=await request('/member/prayers','leader');assert.equal(JSON.stringify(other.body).includes('Private prayer'),false);const directory=await request('/member/directory');assert.equal(directory.body.data.length,1);assert.equal(directory.body.data[0].phone,null);assert.equal(directory.body.data[0].email,'ama@example.test');await request('/member/directory/preferences','member',{directoryOptIn:false},'PUT');assert.equal((await request('/member/directory')).body.data.length,0);});
     await t.test('church branding and attendance history load without ambiguous joins',async()=>{assert.equal((await request('/member/branding')).body.name,'Grace Church');const r=await request('/member/attendance/history');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.data.length,2);});
@@ -128,5 +144,18 @@ test('portal integration: ministries, member features, and assigned group tools 
       assert.equal((await request('/church/expenses/'+id,'finance',{paymentMethod:'cash'},'PUT')).status,200);assert.equal((await sql('expenses').where({id}).first()).transferReference,null);
     });
     await t.test('admin group assignment promotes only chosen member account and updates access',async()=>{const r=await request('/church/groups/g1','admin',{leaderId:'member'},'PUT');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal((await sql('users').where({uid:'member'}).first()).role,'GROUP_LEADER');const assigned=await request('/group/groups','member');assert.equal(assigned.status,200);assert.deepEqual(assigned.body.data.map((g:any)=>g.id),['g1']);assert.equal((await request('/group/groups/g1/overview','leader')).status,404);});
+    await t.test('admin ministry assignment promotes chosen member and grants ministry access',async()=>{
+      const invalid=await request('/church/ministries/min2','admin',{leaderId:'finance'},'PUT');
+      assert.equal(invalid.status,400,JSON.stringify(invalid.body));
+      const r=await request('/church/ministries/min2','admin',{leaderId:'candidate'},'PUT');
+      assert.equal(r.status,200,JSON.stringify(r.body));
+      const saved=await sql('ministries').where({id:'min2'}).first();
+      assert.equal(saved.leaderId,'candidate');
+      assert.equal(saved.leaderName,'Ministry Candidate');
+      assert.equal((await sql('users').where({uid:'candidate'}).first()).role,'MINISTRY_LEADER');
+      const list=await request('/ministry/ministries','candidate');
+      assert.equal(list.status,200,JSON.stringify(list.body));
+      assert.deepEqual(list.body.map((m:any)=>m.id),['min2']);
+    });
   } finally { if(server){server.closeAllConnections();await new Promise<void>(r=>server.close(r));}(db as any).client=original;await sql.destroy();await engine.close(); }
 });
