@@ -67,6 +67,7 @@ export default function UnitMembersDialog({
   onChanged?: () => void;
 }) {
   const [rows, setRows] = useState<RosterRow[]>([]);
+  const [joinRequests, setJoinRequests] = useState<any[]>([]);
   const [options, setOptions] = useState<MemberOption[]>([]);
   const [picked, setPicked] = useState<MemberOption[]>([]);
   const [loading, setLoading] = useState(false);
@@ -81,10 +82,12 @@ export default function UnitMembersDialog({
     setLoading(true);
     setError('');
     try {
-      const res = unitType === 'group'
-        ? await churchApi.getGroupMembers(unitId)
-        : await churchApi.getMinistryMembers(unitId);
+      const [res, requestRes] = await Promise.all([
+        unitType === 'group' ? churchApi.getGroupMembers(unitId) : churchApi.getMinistryMembers(unitId),
+        unitType === 'group' ? Promise.resolve({ data: [] }) : churchApi.getMinistryJoinRequests(unitId).catch(() => ({ data: [] })),
+      ]);
       setRows(Array.isArray(res?.data) ? res.data : []);
+      setJoinRequests(Array.isArray(requestRes?.data) ? requestRes.data : []);
     } catch (e: any) {
       setError(e?.friendlyMessage || 'The member list could not be loaded.');
     } finally {
@@ -125,6 +128,22 @@ export default function UnitMembersDialog({
       onChanged?.();
     } catch (e: any) {
       setError(e?.friendlyMessage || 'The members could not be added.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decideRequest = async (requestId: string, action: 'approve' | 'reject') => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await churchApi.decideMinistryJoinRequest(unitId, requestId, action);
+      setNotice(res?.message || (action === 'approve' ? 'Request approved.' : 'Request rejected.'));
+      await load();
+      onChanged?.();
+    } catch (e: any) {
+      setError(e?.friendlyMessage || e?.response?.data?.error || `Could not ${action} this request.`);
     } finally {
       setBusy(false);
     }
@@ -171,6 +190,33 @@ export default function UnitMembersDialog({
           Add an existing church member here. To register a brand-new person, use Members → Add Member; they will
           then be available in this list.
         </Alert>
+
+        {unitType !== 'group' && joinRequests.length > 0 && (
+          <Box sx={{ mb: 2, p: 1.5, border: 1, borderColor: 'warning.main', borderRadius: 2 }}>
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+              Pending join requests ({joinRequests.length})
+            </Typography>
+            <Stack spacing={1}>
+              {joinRequests.map((request: any) => (
+                <Stack key={request.id} direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} justifyContent="space-between">
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <MemberAvatar memberId={request.memberId} firstName={request.firstName} lastName={request.lastName} hasPhoto={request.hasPhoto} size={30} />
+                    <Box>
+                      <Typography variant="body2" fontWeight={600}>{request.name}</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {[request.membershipId, request.email || request.phone].filter(Boolean).join(' · ')}
+                      </Typography>
+                    </Box>
+                  </Stack>
+                  <Stack direction="row" spacing={1}>
+                    <Button size="small" variant="contained" color="success" disabled={busy} onClick={() => decideRequest(request.id, 'approve')}>Approve</Button>
+                    <Button size="small" variant="outlined" color="error" disabled={busy} onClick={() => decideRequest(request.id, 'reject')}>Reject</Button>
+                  </Stack>
+                </Stack>
+              ))}
+            </Stack>
+          </Box>
+        )}
 
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ mb: 2 }}>
           <Autocomplete

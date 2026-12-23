@@ -198,7 +198,7 @@ const App: React.FC = () => {
           </Route>
 
           {/* Member Portal */}
-          <Route element={<ProtectedRoute allowedRoles={['MEMBER', 'GROUP_LEADER', 'MINISTRY_LEADER', 'PASTOR', 'CHURCH_ADMIN']}><MemberLayout /></ProtectedRoute>}>
+          <Route element={<ProtectedRoute allowedRoles={['MEMBER', 'GROUP_LEADER', 'MINISTRY_LEADER', 'FINANCE', 'SECRETARY', 'PASTOR', 'CHURCH_ADMIN']}><MemberLayout /></ProtectedRoute>}>
             <Route path="/member/dashboard" element={<MemberDashboard />} />
             <Route path="/member/profile" element={<MemberProfile />} />
             <Route path="/member/giving" element={<MemberGiving />} />

@@ -15,23 +15,73 @@ router.get('/branding', handle(async (req: any, res: any) => {
 }));
 router.get('/groups', handle(async (req: any, res: any) => {
   const { tenantId, member } = context(req);
-  const [groups, ministries, counts, links] = await Promise.all([
+  const hasJoinRequests = await db.schema.hasTable('ministry_join_requests').catch(() => false);
+  const [groups, ministries, counts, links, requests] = await Promise.all([
     db('church_groups').where({ tenantId, active: true }).orderBy('name'),
     db('ministries').where({ tenantId, status: 'active' }).orderBy('name'), ministryCounts(db, tenantId),
     member ? db('ministry_members').where({ tenantId, memberId: member.id }).select('ministryId') : Promise.resolve([]),
+    member && hasJoinRequests
+      ? db('ministry_join_requests').where({ tenantId, memberId: member.id }).select('ministryId', 'status').catch(() => [])
+      : Promise.resolve([]),
   ]);
   const joined = new Set(links.map((x: any) => x.ministryId));
+  const pending = new Set((requests as any[]).filter(r => r.status === 'pending').map(r => r.ministryId));
   const groupCounts = await excludeDeletedMembers(db('members').where({ tenantId }).whereNotNull('groupId'), await memberSupportsSoftDelete(db)).groupBy('groupId').select('groupId').count('id as count');
   const gc = Object.fromEntries(groupCounts.map(x => [x.groupId, Number(x.count)]));
   res.json([...groups.map(g => ({ ...groupWithMeetingDays(g), kind: 'group', type: 'Group', memberCount: gc[g.id] || 0, joined: member?.groupId === g.id, canJoin: false })),
-    ...ministries.map(m => ({ ...m, kind: 'ministry', memberCount: counts[m.id] || 0, joined: joined.has(m.id) || member?.ministryId === m.id, canJoin: false }))]);
+    ...ministries.map(m => {
+      const isMember = joined.has(m.id) || member?.ministryId === m.id;
+      const isPending = pending.has(m.id);
+      return {
+        ...m, kind: 'ministry', memberCount: counts[m.id] || 0,
+        joined: isMember, requestPending: isPending,
+        canRequest: Boolean(member) && !isMember && !isPending,
+        canJoin: false,
+      };
+    })]);
 }));
 /**
- * Group and ministry assignments are administrator-managed. Members may view
- * where they belong, but cannot add or remove themselves from a ministry.
+ * Members may request to join a ministry or department, but the request stays
+ * pending until a church admin or that ministry's leader approves it.
  */
-for (const action of ['join', 'leave']) router.post('/groups/:id/' + action, handle(async (_req: any, res: any) => {
-  res.status(403).json({ error: 'Only a church administrator can change your group or ministry assignment.' });
+router.post('/groups/:id/join', handle(async (req: any, res: any) => {
+  const { tenantId, member } = context(req);
+  if (!member) return res.status(409).json({ error: 'Ask your administrator to link your member profile before requesting to join a ministry.' });
+  const ministry = await db('ministries').where({ id: req.params.id, tenantId, status: 'active' }).first();
+  if (!ministry) return res.status(404).json({ error: 'Active ministry or department not found.' });
+  const existingLink = await db('ministry_members').where({ tenantId, memberId: member.id, ministryId: ministry.id }).first();
+  if (existingLink) return res.json({ success: true, status: 'joined', message: 'You are already a member of this ministry.' });
+  const existingRequest = await db('ministry_join_requests').where({ tenantId, memberId: member.id, ministryId: ministry.id }).first();
+  if (existingRequest?.status === 'pending') {
+    return res.json({ success: true, status: 'pending', message: 'Your request is already awaiting approval.' });
+  }
+  const now = new Date();
+  if (existingRequest) {
+    await db('ministry_join_requests').where({ id: existingRequest.id, tenantId }).update({
+      status: 'pending', requestedAt: now, decidedAt: null, decidedBy: null, updatedAt: now,
+    });
+  } else {
+    await db('ministry_join_requests').insert({
+      id: `mjr_${randomUUID()}`, tenantId, memberId: member.id, ministryId: ministry.id,
+      status: 'pending', requestedAt: now, createdAt: now, updatedAt: now,
+    });
+  }
+  res.status(201).json({ success: true, status: 'pending', message: `Your request to join ${ministry.name} has been sent for approval.` });
+}));
+/** A member may cancel their own pending request, but cannot remove themselves from a ministry. */
+router.post('/groups/:id/leave', handle(async (req: any, res: any) => {
+  const { tenantId, member } = context(req);
+  if (!member) return res.status(409).json({ error: 'Ask your administrator to link your member profile first.' });
+  const pending = await db('ministry_join_requests')
+    .where({ tenantId, memberId: member.id, ministryId: req.params.id, status: 'pending' }).first();
+  if (pending) {
+    const now = new Date();
+    await db('ministry_join_requests').where({ id: pending.id, tenantId }).update({ status: 'cancelled', decidedAt: now, updatedAt: now });
+    return res.json({ success: true, status: 'cancelled', message: 'Your join request was cancelled.' });
+  }
+  const existingLink = await db('ministry_members').where({ tenantId, memberId: member.id, ministryId: req.params.id }).first();
+  if (existingLink) return res.status(403).json({ error: 'Only a church administrator can remove you from a ministry or department.' });
+  return res.status(404).json({ error: 'No pending join request was found.' });
 }));
 router.get('/sermons', handle(async (req: any, res: any) => res.json({ data: await db('sermons').where({ tenantId: context(req).tenantId, published: true }).orderBy('date', 'desc').orderBy('createdAt', 'desc').limit(200) })));
 const publicPrayer = (p: any) => ({ id: p.id, requesterName: p.requesterName, request: p.request, category: p.category, status: p.status, isPrivate: p.isPrivate, createdAt: p.createdAt });

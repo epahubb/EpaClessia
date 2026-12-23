@@ -6,8 +6,9 @@ import {
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Tabs, Tab,
 } from '@mui/material';
-import { Plus, Users, ClipboardCheck } from 'lucide-react';
+import { Plus, Users, ClipboardCheck, Pencil, Trash2 } from 'lucide-react';
 import { ministryLeaderService } from '../../services/ministryLeaderService';
+import { churchApi } from '../../services/churchApi';
 import MemberAvatar from '../../components/common/MemberAvatar';
 
 interface MinistryOption {
@@ -41,6 +42,7 @@ const MinistryMembers: React.FC = () => {
   const [tab, setTab] = useState(0);
   const [members, setMembers] = useState<RosterMember[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [joinRequests, setJoinRequests] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ msg: string; sev: 'success' | 'error' } | null>(null);
@@ -49,6 +51,7 @@ const MinistryMembers: React.FC = () => {
   const [memberForm, setMemberForm] = useState({ name: '', role: 'member', phone: '', email: '' });
 
   const [attDialog, setAttDialog] = useState(false);
+  const [editingAttendanceId, setEditingAttendanceId] = useState<string | null>(null);
   const [attForm, setAttForm] = useState({ title: '', sessionDate: '', presentCount: '', notes: '' });
 
   useEffect(() => {
@@ -69,12 +72,14 @@ const MinistryMembers: React.FC = () => {
     if (!mid) return;
     setLoading(true);
     try {
-      const [m, a] = await Promise.all([
+      const [m, a, requests] = await Promise.all([
         ministryLeaderService.getMinistryMembers(mid),
         ministryLeaderService.getAttendance(mid),
+        churchApi.getMinistryJoinRequests(mid).catch(() => ({ data: [] })),
       ]);
       setMembers(m || []);
       setAttendance(a || []);
+      setJoinRequests(requests?.data || []);
     } catch {
       setToast({ msg: 'Failed to load roster', sev: 'error' });
     } finally {
@@ -120,21 +125,68 @@ const MinistryMembers: React.FC = () => {
     }
   };
 
-  const recordAttendance = async () => {
+  const openRecordAttendance = () => {
+    setEditingAttendanceId(null);
+    setAttForm({ title: '', sessionDate: '', presentCount: '', notes: '' });
+    setAttDialog(true);
+  };
+
+  const openEditAttendance = (record: AttendanceRecord) => {
+    setEditingAttendanceId(record.id);
+    setAttForm({
+      title: record.title || '',
+      sessionDate: record.sessionDate ? new Date(record.sessionDate).toISOString().slice(0, 10) : '',
+      presentCount: String(record.presentCount ?? ''),
+      notes: record.notes || '',
+    });
+    setAttDialog(true);
+  };
+
+  const saveAttendance = async () => {
     setSaving(true);
     try {
-      await ministryLeaderService.recordAttendance(ministryId, {
+      const payload = {
         title: attForm.title.trim() || 'Attendance',
         sessionDate: attForm.sessionDate || undefined,
         presentCount: Number(attForm.presentCount || 0),
         notes: attForm.notes.trim() || undefined,
-      });
-      setToast({ msg: 'Attendance recorded', sev: 'success' });
+      };
+      if (editingAttendanceId) await ministryLeaderService.updateAttendance(ministryId, editingAttendanceId, payload);
+      else await ministryLeaderService.recordAttendance(ministryId, payload);
+      setToast({ msg: editingAttendanceId ? 'Attendance updated' : 'Attendance recorded', sev: 'success' });
       setAttDialog(false);
+      setEditingAttendanceId(null);
       setAttForm({ title: '', sessionDate: '', presentCount: '', notes: '' });
-      loadData(ministryId);
-    } catch {
-      setToast({ msg: 'Failed to record attendance', sev: 'error' });
+      await loadData(ministryId);
+    } catch (e: any) {
+      setToast({ msg: e?.response?.data?.error || 'Failed to save attendance', sev: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteAttendance = async (record: AttendanceRecord) => {
+    if (!window.confirm(`Delete the attendance record "${record.title || 'Attendance'}"? This cannot be undone.`)) return;
+    setSaving(true);
+    try {
+      await ministryLeaderService.deleteAttendance(ministryId, record.id);
+      setToast({ msg: 'Attendance record deleted', sev: 'success' });
+      await loadData(ministryId);
+    } catch (e: any) {
+      setToast({ msg: e?.response?.data?.error || 'Failed to delete attendance', sev: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const decideJoinRequest = async (requestId: string, action: 'approve' | 'reject') => {
+    setSaving(true);
+    try {
+      const res = await churchApi.decideMinistryJoinRequest(ministryId, requestId, action);
+      setToast({ msg: res?.message || (action === 'approve' ? 'Join request approved' : 'Join request rejected'), sev: 'success' });
+      await loadData(ministryId);
+    } catch (e: any) {
+      setToast({ msg: e?.response?.data?.error || `Failed to ${action} join request`, sev: 'error' });
     } finally {
       setSaving(false);
     }
@@ -179,9 +231,34 @@ const MinistryMembers: React.FC = () => {
                 onClick={() => setMemberDialog(true)}>Add member</Button>
             ) : (
               <Button variant="contained" size="small" startIcon={<Plus size={16} />} sx={{ borderRadius: 2 }}
-                onClick={() => setAttDialog(true)}>Record attendance</Button>
+                onClick={openRecordAttendance}>Record attendance</Button>
             )}
           </Box>
+
+          {joinRequests.length > 0 && (
+            <Box sx={{ p: 2, borderBottom: 1, borderColor: 'divider', bgcolor: 'action.hover' }}>
+              <Typography fontWeight={700} sx={{ mb: 1 }}>Pending join requests ({joinRequests.length})</Typography>
+              <Stack spacing={1}>
+                {joinRequests.map((request: any) => (
+                  <Stack key={request.id} direction={{ xs: 'column', sm: 'row' }} spacing={1} justifyContent="space-between" alignItems={{ sm: 'center' }}>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <MemberAvatar memberId={request.memberId} firstName={request.firstName} lastName={request.lastName} hasPhoto={request.hasPhoto} size={30} />
+                      <Box>
+                        <Typography variant="body2" fontWeight={600}>{request.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {[request.membershipId, request.email || request.phone].filter(Boolean).join(' · ')}
+                        </Typography>
+                      </Box>
+                    </Stack>
+                    <Stack direction="row" spacing={1}>
+                      <Button size="small" variant="contained" color="success" disabled={saving} onClick={() => decideJoinRequest(request.id, 'approve')}>Approve</Button>
+                      <Button size="small" variant="outlined" color="error" disabled={saving} onClick={() => decideJoinRequest(request.id, 'reject')}>Reject</Button>
+                    </Stack>
+                  </Stack>
+                ))}
+              </Stack>
+            </Box>
+          )}
 
           {loading ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', p: 6 }}><CircularProgress /></Box>
@@ -245,6 +322,7 @@ const MinistryMembers: React.FC = () => {
                     <TableCell align="center">Total</TableCell>
                     <TableCell align="center">Rate</TableCell>
                     <TableCell>Notes</TableCell>
+                    <TableCell align="right">Actions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -260,6 +338,10 @@ const MinistryMembers: React.FC = () => {
                           <Chip size="small" label={`${rate}%`} color={rate >= 70 ? 'success' : rate >= 40 ? 'warning' : 'default'} />
                         </TableCell>
                         <TableCell>{a.notes || '-'}</TableCell>
+                        <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                          <Button size="small" startIcon={<Pencil size={15} />} disabled={saving} onClick={() => openEditAttendance(a)}>Edit</Button>
+                          <Button size="small" color="error" startIcon={<Trash2 size={15} />} disabled={saving} onClick={() => deleteAttendance(a)}>Delete</Button>
+                        </TableCell>
                       </TableRow>
                     );
                   })}
@@ -299,9 +381,9 @@ const MinistryMembers: React.FC = () => {
         </DialogActions>
       </Dialog>
 
-      {/* Record attendance dialog */}
-      <Dialog open={attDialog} onClose={() => setAttDialog(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Record attendance</DialogTitle>
+      {/* Record/edit attendance dialog */}
+      <Dialog open={attDialog} onClose={() => { if (!saving) { setAttDialog(false); setEditingAttendanceId(null); } }} fullWidth maxWidth="sm">
+        <DialogTitle>{editingAttendanceId ? 'Edit attendance' : 'Record attendance'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField label="Session title" fullWidth placeholder="e.g. Sunday rehearsal" value={attForm.title}
@@ -316,8 +398,8 @@ const MinistryMembers: React.FC = () => {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setAttDialog(false)}>Cancel</Button>
-          <Button variant="contained" onClick={recordAttendance} disabled={saving}>{saving ? 'Saving...' : 'Record'}</Button>
+          <Button disabled={saving} onClick={() => { setAttDialog(false); setEditingAttendanceId(null); }}>Cancel</Button>
+          <Button variant="contained" onClick={saveAttendance} disabled={saving}>{saving ? 'Saving...' : editingAttendanceId ? 'Save changes' : 'Record'}</Button>
         </DialogActions>
       </Dialog>
 

@@ -46,6 +46,8 @@ test('portal integration: ministries, member features, and assigned group tools 
     await sql.schema.createTable('member_id_sequences', x=>{x.string('tenantId').primary();x.integer('nextValue');});
     await sql.schema.createTable('ministries', x=>{x.string('id').primary();for(const f of ['tenantId','type','name','status','description','leaderName','leaderId','meetingDay','meetingTime','location'])x.string(f);x.integer('memberCount');x.timestamp('createdAt');});
     await sql.schema.createTable('ministry_members', x=>{for(const f of ['id','tenantId','memberId','ministryId','name','role','status','phone','email','createdBy'])x.string(f);x.timestamp('createdAt');x.timestamp('joinedAt');});
+    await sql.schema.createTable('ministry_join_requests', x=>{for(const f of ['id','tenantId','memberId','ministryId','status','decidedBy'])x.string(f);for(const f of ['requestedAt','decidedAt','createdAt','updatedAt'])x.timestamp(f);});
+    await sql.schema.createTable('ministry_attendance', x=>{for(const f of ['id','tenantId','ministryId','title','notes','recordedBy','unitType'])x.string(f);x.integer('presentCount').defaultTo(0);x.integer('totalCount').defaultTo(0);for(const f of ['sessionDate','createdAt','updatedAt'])x.timestamp(f);});
     await sql.schema.createTable('member_dues', x => { x.string('id').primary(); for (const f of ['tenantId','name','description','currency','frequency']) x.string(f); x.decimal('amount',15,2); x.boolean('active'); x.boolean('recurring'); x.timestamp('startDate'); x.timestamp('endDate'); x.integer('collectionDay'); x.timestamp('createdAt'); });
     await sql.schema.createTable('member_dues_payments', x => { x.string('id').primary(); for (const f of ['tenantId','duesId','memberId','currency','chargeBearer','serviceChargeStatus','serviceChargeSettlementId','status','paymentMethod','reference','externalReference','collectionPeriod','recordedBy']) x.string(f); x.text('notes'); for(const f of ['amount','chargeAmount','netAmount','totalAmount']) x.decimal(f,15,2); x.timestamp('paidAt'); x.timestamp('createdAt'); });
     await sql.schema.createTable('church_groups', x=>{x.string('id').primary();for(const f of ['tenantId','name','leaderId','leaderName','description','meetingDay','meetingTime','location'])x.string(f);x.integer('sortOrder');x.boolean('active');x.timestamp('createdAt');});
@@ -84,22 +86,75 @@ test('portal integration: ministries, member features, and assigned group tools 
     await t.test('derived counts deduplicate links and exclude deleted profiles',async()=>{assert.equal((await ministryCounts(sql,'a')).min1,1);const r=await request('/church/ministries','admin');assert.equal(r.status,200);assert.equal(r.body.data.find((m:any)=>m.id==='min1').memberCount,1);});
     await t.test('ministry side panel scopes roster, attendance, finances and currencies',async()=>{const r=await request('/church/ministries/min1/overview?from=2026-10-01&to=2026-10-02','admin');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.members.length,1);assert.equal(r.body.members[0].attendance.present,1);assert.equal(r.body.members[0].attendance.absent,0);assert.equal(r.body.totals[0].net,70.11);assert.equal(r.body.events.length,1);assert.equal((await request('/church/ministries/foreign/overview','admin')).status,404);assert.equal((await request('/church/ministries/min1/overview','leader')).status,403);});
     await t.test('member groups load both units without exposing another church',async()=>{const r=await request('/member/groups');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.length,3);assert.equal(r.body.find((g:any)=>g.id==='g1').joined,true);assert.equal(r.body.some((g:any)=>g.id==='g2'),false);});
-    await t.test('members cannot change their own ministry; administrators manage assignments',async()=>{
-      assert.equal((await request('/member/groups/min2/join','member',{})).status,403);
-      assert.equal((await request('/member/groups/min2/leave','member',{})).status,403);
+    await t.test('members request ministry membership and leaders or admins approve',async()=>{
+      const requested=await request('/member/groups/min2/join','member',{});
+      assert.equal(requested.status,201,JSON.stringify(requested.body));
+      assert.equal(requested.body.status,'pending');
+      const repeat=await request('/member/groups/min2/join','member',{});
+      assert.equal(repeat.status,200);
+      assert.equal(repeat.body.status,'pending');
+      const pendingView=await request('/member/groups');
+      const pendingMin2=pendingView.body.find((unit:any)=>unit.id==='min2');
+      assert.equal(pendingMin2.requestPending,true);
+      assert.equal(pendingMin2.joined,false);
+      assert.equal(pendingMin2.canRequest,false);
+      assert.equal(pendingMin2.canJoin,false);
       assert.equal((await ministryCounts(sql,'a')).min2,undefined);
-      const view=await request('/member/groups');
-      assert.equal(view.body.every((unit:any)=>unit.canJoin===false),true);
-      const assigned=await request('/church/members/m1','admin',{ministryIds:['min2']},'PUT');
-      assert.equal(assigned.status,200,JSON.stringify(assigned.body));
+
+      const cancelled=await request('/member/groups/min2/leave','member',{});
+      assert.equal(cancelled.status,200,JSON.stringify(cancelled.body));
+      assert.equal(cancelled.body.status,'cancelled');
+      assert.equal((await request('/member/groups/min2/join','member',{})).status,201);
+
+      assert.equal((await request('/church/ministries/min2/join-requests','member')).status,403);
+      assert.equal((await request('/church/ministries/min2/join-requests','minleader')).status,403);
+      const list=await request('/church/ministries/min2/join-requests','admin');
+      assert.equal(list.status,200,JSON.stringify(list.body));
+      assert.equal(list.body.data.length,1);
+      const requestId=list.body.data[0].id;
+      assert.equal((await request(`/church/ministries/min2/join-requests/${requestId}/approve`,'minleader',{})).status,403);
+
+      const approved=await request(`/church/ministries/min2/join-requests/${requestId}/approve`,'admin',{});
+      assert.equal(approved.status,200,JSON.stringify(approved.body));
+      assert.equal(approved.body.status,'approved');
       assert.equal((await ministryCounts(sql,'a')).min2,1);
-      const after=await request('/member/groups');
-      assert.equal(after.body.find((unit:any)=>unit.id==='min2').joined,true);
-      assert.equal(after.body.find((unit:any)=>unit.id==='min2').canJoin,false);
+      const joinedView=await request('/member/groups');
+      assert.equal(joinedView.body.find((unit:any)=>unit.id==='min2').joined,true);
+      assert.equal((await request('/member/groups/min2/leave','member',{})).status,403);
+
+      const rejectedRequest=await request('/member/groups/min2/join','leader',{});
+      assert.equal(rejectedRequest.status,201,JSON.stringify(rejectedRequest.body));
+      const pendingAgain=(await request('/church/ministries/min2/join-requests','admin')).body.data.find((r:any)=>r.memberId==='m2');
+      assert.ok(pendingAgain);
+      const rejected=await request(`/church/ministries/min2/join-requests/${pendingAgain.id}/reject`,'admin',{});
+      assert.equal(rejected.status,200,JSON.stringify(rejected.body));
+      assert.equal(rejected.body.status,'rejected');
+      const afterReject=await request('/member/groups','leader');
+      assert.equal(afterReject.body.find((unit:any)=>unit.id==='min2').requestPending,false);
+
       const restored=await request('/church/members/m1','admin',{ministryIds:['min1']},'PUT');
       assert.equal(restored.status,200,JSON.stringify(restored.body));
       assert.equal((await ministryCounts(sql,'a')).min2,undefined);
       assert.equal((await ministryCounts(sql,'a')).min1,1);
+    });
+    await t.test('ministry leaders can edit and delete recorded attendance',async()=>{
+      assert.equal((await request('/ministry/ministries/min1/attendance','member',{title:'Nope'})).status,403);
+      const created=await request('/ministry/ministries/min1/attendance','minleader',{title:'Thursday Meeting',sessionDate:'2026-10-01',presentCount:1});
+      assert.equal(created.status,201,JSON.stringify(created.body));
+      const attendanceId=created.body.id;
+      assert.equal((await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{title:'',presentCount:1},'PUT')).status,400);
+      assert.equal((await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{presentCount:-1},'PUT')).status,400);
+      const updated=await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{title:'Friday Meeting',presentCount:2,totalCount:5,notes:'Updated'},'PUT');
+      assert.equal(updated.status,200,JSON.stringify(updated.body));
+      assert.equal(updated.body.data.title,'Friday Meeting');
+      assert.equal(updated.body.data.presentCount,2);
+      assert.equal(updated.body.data.totalCount,5);
+      assert.equal(updated.body.data.notes,'Updated');
+      assert.equal((await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{},'DELETE')).status,200);
+      const remaining=await request('/ministry/ministries/min1/attendance','minleader');
+      assert.equal(remaining.status,200);
+      assert.equal(remaining.body.length,0);
+      assert.equal((await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{},'DELETE')).status,404);
     });
     await t.test('published admin sermon appears in member library, draft stays private',async()=>{const r=await request('/church/sermons','admin',{title:'Hope',videoUrl:'https://example.test/sermon',published:true});assert.equal(r.status,201);await request('/church/sermons','admin',{title:'Draft',published:false});await sql('sermons').insert({id:'foreign-sermon',tenantId:'b',title:'Foreign',published:true});const list=await request('/member/sermons');assert.deepEqual(list.body.data.map((s:any)=>s.title),['Hope']);assert.equal((await request('/church/sermons','admin',{title:'Unsafe',videoUrl:'javascript:alert(1)'})).status,400);});
     await t.test('prayer privacy and directory consent are enforced',async()=>{await request('/member/prayers','member',{request:'Private prayer',isPrivate:true});await request('/member/prayers','leader',{request:'Public prayer',anonymous:true});const r=await request('/member/prayers');assert.equal(r.body.mine.length,1);assert.equal(r.body.wall.length,1);assert.equal(r.body.wall[0].requesterName,'Anonymous');const other=await request('/member/prayers','leader');assert.equal(JSON.stringify(other.body).includes('Private prayer'),false);const directory=await request('/member/directory');assert.equal(directory.body.data.length,1);assert.equal(directory.body.data[0].phone,null);assert.equal(directory.body.data[0].email,'ama@example.test');await request('/member/directory/preferences','member',{directoryOptIn:false},'PUT');assert.equal((await request('/member/directory')).body.data.length,0);});

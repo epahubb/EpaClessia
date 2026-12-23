@@ -34,6 +34,8 @@ export interface MemberGroup {
   memberCount: number;
   joined: boolean;
   canJoin?: boolean;
+  canRequest?: boolean;
+  requestPending?: boolean;
   kind?: string;
 }
 
@@ -89,6 +91,14 @@ export const memberEngagementService = {
   // Groups
   getGroups: async (): Promise<MemberGroup[]> => {
     const res = await api.get<MemberGroup[]>('/member/groups');
+    return res.data;
+  },
+  joinGroup: async (id: string) => {
+    const res = await api.post(`/member/groups/${id}/join`);
+    return res.data;
+  },
+  leaveGroup: async (id: string) => {
+    const res = await api.post(`/member/groups/${id}/leave`);
     return res.data;
   },
   // Sermons

@@ -5,6 +5,7 @@ import {
   Grid,
   Card,
   CardContent,
+  CardActions,
   Button,
   Chip,
   Snackbar,
@@ -22,6 +23,7 @@ type Toast = { open: boolean; message: string; severity: 'success' | 'error' | '
 export default function MemberGroups() {
   const [groups, setGroups] = useState<MemberGroup[]>([]);
   const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<Toast>({ open: false, message: '', severity: 'success' });
 
@@ -43,6 +45,21 @@ export default function MemberGroups() {
   useEffect(() => {
     load();
   }, []);
+
+  const requestJoin = async (g: MemberGroup) => {
+    setBusyId(g.id);
+    try {
+      const res = g.requestPending
+        ? await memberEngagementService.leaveGroup(g.id)
+        : await memberEngagementService.joinGroup(g.id);
+      notify(res?.message || (g.requestPending ? 'Join request cancelled.' : 'Join request sent for approval.'), g.requestPending ? 'info' : 'success');
+      await load();
+    } catch (e: any) {
+      notify(e?.friendlyMessage || e?.response?.data?.error || 'Action failed. Please try again.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const filtered = groups.filter((g) =>
     [g.name, g.description, g.type].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase()),
@@ -76,7 +93,7 @@ export default function MemberGroups() {
       </Stack>
 
       <Alert severity="info" sx={{ mb: 2 }}>
-        Your group and ministry assignments are managed by your church administrator. Contact the church office to be added to or removed from a group or ministry.
+        To join a ministry or department, send a request using the button on its card. A church administrator or the ministry leader must approve it before you are added. Group assignments are managed by the church administrator.
       </Alert>
 
       <Button onClick={load} disabled={loading} sx={{ mb: 2 }}>Refresh groups</Button>
@@ -135,12 +152,27 @@ export default function MemberGroups() {
                     <Chip
                       size="small"
                       variant={g.joined ? 'filled' : 'outlined'}
-                      color={g.joined ? 'success' : 'default'}
-                      label={g.joined ? (g.kind === 'ministry' ? 'Assigned ministry' : 'Assigned group') : 'Not assigned'}
+                      color={g.joined ? 'success' : g.requestPending ? 'warning' : 'default'}
+                      label={g.joined
+                        ? (g.kind === 'ministry' ? 'Member of ministry' : 'Assigned group')
+                        : g.requestPending ? 'Awaiting approval' : 'Not joined'}
                       sx={{ alignSelf: 'flex-start', mt: 0.5 }}
                     />
                   </Stack>
                 </CardContent>
+                {g.kind === 'ministry' && !g.joined && (
+                  <CardActions sx={{ p: 2, pt: 0 }}>
+                    <Button
+                      fullWidth
+                      variant={g.requestPending ? 'outlined' : 'contained'}
+                      color={g.requestPending ? 'inherit' : 'primary'}
+                      disabled={busyId === g.id || (!g.requestPending && g.canRequest === false)}
+                      onClick={() => requestJoin(g)}
+                    >
+                      {busyId === g.id ? 'Working…' : g.requestPending ? 'Cancel request' : g.canRequest === false ? 'Complete member profile to request' : 'Request to join'}
+                    </Button>
+                  </CardActions>
+                )}
               </Card>
             </Grid>
           ))}

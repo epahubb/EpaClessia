@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Typography, Chip, Button, Alert, Stack, Tooltip, IconButton, Snackbar } from '@mui/material';
+import { Box, Typography, Chip, Button, Alert, Stack, Tooltip, IconButton, Snackbar, Dialog, DialogTitle, DialogContent, DialogActions, TextField } from '@mui/material';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import KeyIcon from '@mui/icons-material/VpnKey';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -136,8 +136,13 @@ export const MemberList: React.FC = () => {
   // Lists the extended sections choose from. Loaded once, and only what the
   // denomination actually asks for.
   const [ministries, setMinistries] = useState<{ value: string; label: string }[]>([]);
+  const [ministriesLoaded, setMinistriesLoaded] = useState(false);
   const [offices, setOffices] = useState<{ value: string; label: string }[]>([]);
   const [people, setPeople] = useState<{ value: string; label: string }[]>([]);
+  const [families, setFamilies] = useState<{ value: string; label: string }[]>([]);
+  const [familyDialogOpen, setFamilyDialogOpen] = useState(false);
+  const [familySaving, setFamilySaving] = useState(false);
+  const [familyForm, setFamilyForm] = useState({ name: '', address: '', phone: '' });
   // Groups are not tied to a denomination: every church divides its members up
   // somehow, so this list is loaded regardless of the sections in play.
   const [groups, setGroups] = useState<{ value: string; label: string }[]>([]);
@@ -246,7 +251,6 @@ export const MemberList: React.FC = () => {
   }, [loadGroups]);
 
   useEffect(() => {
-    if (!sections.length) return;
     let cancelled = false;
 
     (async () => {
@@ -260,6 +264,17 @@ export const MemberList: React.FC = () => {
           );
         }
       } catch { /* leave empty; the hint below explains why */ }
+      finally {
+        if (!cancelled) setMinistriesLoaded(true);
+      }
+      try {
+        const rows = await churchApi.getFamilies();
+        if (!cancelled) {
+          setFamilies(
+            (rows || []).map((f: any) => ({ value: f.id, label: f.name || 'Unnamed household' })),
+          );
+        }
+      } catch { /* leave empty; households can still be linked once created */ }
       if (wants('office')) {
         try {
           const names = await churchApi.getOfficeOptions();
@@ -268,20 +283,20 @@ export const MemberList: React.FC = () => {
           }
         } catch { /* leave empty */ }
       }
-      if (wants('family')) {
-        try {
-          // Used to link a spouse or a child to their own member record.
-          const rows = await churchApi.getMemberOptions();
-          if (!cancelled) {
-            setPeople(
-              (rows || []).map((m: any) => ({
-                value: m.id,
-                label: `${m.firstName || ''} ${m.lastName || ''}`.trim() || m.membershipId || m.id,
-              })),
-            );
-          }
-        } catch { /* leave empty */ }
-      }
+      try {
+        // Used to link a spouse or a child to their own member record. Family
+        // connections are available for every church, not only traditions
+        // whose optional profile sections include "family".
+        const rows = await churchApi.getMemberOptions();
+        if (!cancelled) {
+          setPeople(
+            (rows || []).map((m: any) => ({
+              value: m.id,
+              label: `${m.firstName || ''} ${m.lastName || ''}`.trim() || m.membershipId || m.id,
+            })),
+          );
+        }
+      } catch { /* leave empty */ }
     })();
 
     return () => { cancelled = true; };
@@ -336,7 +351,9 @@ export const MemberList: React.FC = () => {
       options: ministries,
       helperText: ministries.length
         ? 'Only church administrators can add or remove a member from ministries. A member can serve in more than one.'
-        : 'No ministries yet — create them under Ministries & Groups first.',
+        : ministriesLoaded
+          ? 'No ministries yet — create them under Ministries & Groups first.'
+          : 'Loading ministries...',
     },
   );
 
@@ -382,11 +399,19 @@ export const MemberList: React.FC = () => {
   }
 
   // 4. Family: marital status, spouse (linked when they are also a member) and
-  //    children (with dedication).
-  if (wants('family')) {
+  //    children (with dedication). Family connections are recorded in every
+  //    church, so these fields do not depend on the denomination profile.
+  {
     extendedFields.push(
       { name: 'sec_family', label: 'Family', type: 'section' },
       { name: 'maritalStatus', label: 'Marital status', type: 'select', options: MARITAL_STATUSES },
+      {
+        name: 'familyId',
+        label: 'Household / family',
+        type: 'select',
+        options: [{ value: '', label: 'No household linked' }, ...families],
+        helperText: 'Members linked to the same household are listed together under Family connections in member details. Use Add household to create a new one.',
+      },
       {
         name: 'spouseMemberId',
         label: 'Spouse is a member of this church',
@@ -464,7 +489,6 @@ export const MemberList: React.FC = () => {
   const trailingFields: CrudField[] = [
     { name: 'sec_membership', label: 'Membership', type: 'section' },
     { name: 'anniversaryDate', label: 'Membership anniversary', type: 'date' },
-    ...(wants('family') ? [] : [{ name: 'maritalStatus', label: 'Marital status', type: 'select' as const, options: MARITAL_STATUSES }]),
     { name: 'notes', label: 'Notes', type: 'textarea' },
 
     // Portal sign-in details. With email, blank credentials can be generated.
@@ -568,9 +592,35 @@ export const MemberList: React.FC = () => {
     },
   ];
 
+  const saveFamily = async () => {
+    if (!familyForm.name.trim()) {
+      setNotice('Enter a household or family name.');
+      return;
+    }
+    setFamilySaving(true);
+    try {
+      const created = await churchApi.createFamily({
+        name: familyForm.name.trim(),
+        address: familyForm.address.trim() || undefined,
+        phone: familyForm.phone.trim() || undefined,
+      });
+      setFamilies((prev) => [...prev, { value: created.id, label: created.name || familyForm.name.trim() }]);
+      setFamilyDialogOpen(false);
+      setFamilyForm({ name: '', address: '', phone: '' });
+      setNotice(`Household "${created.name || familyForm.name.trim()}" created. Select it on a member's Family section to link them.`);
+    } catch (e: any) {
+      setNotice(e?.friendlyMessage || e?.response?.data?.error || 'Could not create the household.');
+    } finally {
+      setFamilySaving(false);
+    }
+  };
+
   return (
     <Box>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Member Management</Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'flex-start' }} spacing={2} sx={{ mb: 0.5 }}>
+        <Typography variant="h4" sx={{ fontWeight: 700 }}>Member Management</Typography>
+        <Button variant="outlined" onClick={() => setFamilyDialogOpen(true)}>Add household</Button>
+      </Stack>
       <Typography color="text.secondary" sx={{ mb: 2 }}>
         Register members, manage profiles, family grouping and membership IDs — all stored in your church database.
         Enter a username and password during registration to create a member login. Email is optional when both credentials are supplied.
@@ -579,7 +629,7 @@ export const MemberList: React.FC = () => {
         verification instead by turning off immediate sign-in.
       </Typography>
 
-      {ministries.length === 0 && (
+      {ministriesLoaded && ministries.length === 0 && (
         <Stack sx={{ mb: 2 }}>
           <Alert severity="info">
             You have no ministries yet. Create them under <strong>Ministries &amp; Groups</strong> and they will
@@ -627,6 +677,24 @@ export const MemberList: React.FC = () => {
           </>
         )}
       />
+
+      <Dialog open={familyDialogOpen} onClose={() => { if (!familySaving) setFamilyDialogOpen(false); }} fullWidth maxWidth="sm">
+        <DialogTitle>Add household / family</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField label="Household / family name" required fullWidth value={familyForm.name}
+              onChange={(e) => setFamilyForm({ ...familyForm, name: e.target.value })} />
+            <TextField label="Address" fullWidth value={familyForm.address}
+              onChange={(e) => setFamilyForm({ ...familyForm, address: e.target.value })} />
+            <TextField label="Phone" fullWidth value={familyForm.phone}
+              onChange={(e) => setFamilyForm({ ...familyForm, phone: e.target.value })} />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={familySaving} onClick={() => setFamilyDialogOpen(false)}>Cancel</Button>
+          <Button variant="contained" disabled={familySaving} onClick={saveFamily}>{familySaving ? 'Saving...' : 'Create household'}</Button>
+        </DialogActions>
+      </Dialog>
 
       <Snackbar
         open={Boolean(notice)}

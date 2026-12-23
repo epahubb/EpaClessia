@@ -501,6 +501,65 @@ router.post('/ministries/:id/attendance', async (req: AuthRequest, res) => {
   }
 });
 
+router.put('/ministries/:id/attendance/:attendanceId', async (req: AuthRequest, res) => {
+  try {
+    const ministry = await requireMinistry(req, res, req.params.id);
+    if (!ministry) return;
+    const existing = await db('ministry_attendance')
+      .where({ id: req.params.attendanceId, tenantId: tid(req), ministryId: ministry.id }).first();
+    if (!existing) return res.status(404).json({ error: 'Attendance record not found' });
+    const body = req.body || {};
+    const updates: any = {};
+    if ('title' in body) {
+      const title = String(body.title || '').trim();
+      if (!title) return res.status(400).json({ error: 'Session title is required.' });
+      if (title.length > 200) return res.status(400).json({ error: 'Session title is too long.' });
+      updates.title = title;
+    }
+    if ('sessionDate' in body) {
+      const sessionDate = body.sessionDate ? new Date(body.sessionDate) : new Date();
+      if (Number.isNaN(sessionDate.getTime())) return res.status(400).json({ error: 'Enter a valid session date.' });
+      updates.sessionDate = sessionDate;
+    }
+    if ('presentCount' in body) {
+      const n = Number(body.presentCount || 0);
+      if (!Number.isInteger(n) || n < 0) return res.status(400).json({ error: 'Present count must be a whole number of zero or more.' });
+      updates.presentCount = n;
+    }
+    if ('totalCount' in body && body.totalCount !== '' && body.totalCount != null) {
+      const n = Number(body.totalCount);
+      if (!Number.isInteger(n) || n < 0) return res.status(400).json({ error: 'Total count must be a whole number of zero or more.' });
+      updates.totalCount = n;
+    }
+    if ('notes' in body) {
+      const notes = String(body.notes || '').trim();
+      if (notes.length > 2000) return res.status(400).json({ error: 'Notes are too long.' });
+      updates.notes = notes || null;
+    }
+    if (!Object.keys(updates).length) return res.status(400).json({ error: 'No attendance changes were supplied.' });
+    updates.updatedAt = new Date();
+    await db('ministry_attendance').where({ id: existing.id, tenantId: tid(req), ministryId: ministry.id }).update(updates);
+    res.json({ success: true, data: await db('ministry_attendance').where({ id: existing.id, tenantId: tid(req) }).first() });
+  } catch (error) {
+    console.error('updateMinistryAttendance error:', error);
+    res.status(500).json({ error: 'Failed to update attendance' });
+  }
+});
+
+router.delete('/ministries/:id/attendance/:attendanceId', async (req: AuthRequest, res) => {
+  try {
+    const ministry = await requireMinistry(req, res, req.params.id);
+    if (!ministry) return;
+    const deleted = await db('ministry_attendance')
+      .where({ id: req.params.attendanceId, tenantId: tid(req), ministryId: ministry.id }).delete();
+    if (!deleted) return res.status(404).json({ error: 'Attendance record not found' });
+    res.json({ success: true, message: 'Attendance record deleted.' });
+  } catch (error) {
+    console.error('deleteMinistryAttendance error:', error);
+    res.status(500).json({ error: 'Failed to delete attendance' });
+  }
+});
+
 /* ------------------------------------------------------------------ */
 /* Reports: ministry growth, engagement, and task analytics            */
 /* ------------------------------------------------------------------ */

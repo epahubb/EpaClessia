@@ -162,6 +162,10 @@ export const churchApi = {
     (await api.post(`/church/ministries/${id}/members`, { memberIds })).data,
   removeMinistryMember: async (id: string, memberId: string) =>
     (await api.delete(`/church/ministries/${id}/members/${memberId}`)).data,
+  getMinistryJoinRequests: async (id: string) =>
+    (await api.get(`/church/ministries/${id}/join-requests`)).data,
+  decideMinistryJoinRequest: async (id: string, requestId: string, action: 'approve' | 'reject') =>
+    (await api.post(`/church/ministries/${id}/join-requests/${requestId}/${action}`, {})).data,
 
   // ---- Roster management for a group ----
   getGroupMembers: async (id: string) =>

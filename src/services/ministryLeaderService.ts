@@ -58,6 +58,14 @@ export const ministryLeaderService = {
     const response = await api.post(`/ministry-leader/ministries/${ministryId}/attendance`, data);
     return response.data;
   },
+  updateAttendance: async (ministryId: string, attendanceId: string, data: Record<string, unknown>) => {
+    const response = await api.put(`/ministry-leader/ministries/${ministryId}/attendance/${encodeURIComponent(attendanceId)}`, data);
+    return response.data;
+  },
+  deleteAttendance: async (ministryId: string, attendanceId: string) => {
+    const response = await api.delete(`/ministry-leader/ministries/${ministryId}/attendance/${encodeURIComponent(attendanceId)}`);
+    return response.data;
+  },
 
   // Reports
   getReports: async (ministryId?: string) => {

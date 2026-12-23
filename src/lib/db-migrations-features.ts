@@ -2,6 +2,7 @@ import { migrateOperations } from './operationsMigration';
 import { migrateMemberIds } from './memberIds';
 import { normalizeStoredMemberPhotos } from './memberPhotoMaintenance';
 import { repairMinistryMemberLinks } from './ministryMemberLinks';
+import { repairMinistryLeaderLinks } from './ministryLeaderLinks';
 import type { Knex } from 'knex';
 
 /**
@@ -243,6 +244,7 @@ async function addStatisticsTables(db: Knex): Promise<void> {
   // Meetings held is counted from logged attendance sessions, which need to be
   // attributable to a group as well as to a ministry.
   await addColumn(db, 'ministry_attendance', 'unitType', (t) => t.string('unitType'));
+  await addColumn(db, 'ministry_attendance', 'updatedAt', (t) => t.timestamp('updatedAt'));
 }
 
 /**
@@ -512,6 +514,25 @@ async function addRegisterExtras(db: Knex): Promise<void> {
   }
 }
 
+async function addMinistryJoinRequests(db: Knex): Promise<void> {
+  if (await db.schema.hasTable('ministry_join_requests')) return;
+  await db.schema.createTable('ministry_join_requests', (t) => {
+    t.string('id').primary();
+    t.string('tenantId').notNullable();
+    t.string('memberId').notNullable();
+    t.string('ministryId').notNullable();
+    t.string('status').notNullable().defaultTo('pending'); // pending, approved, rejected, cancelled
+    t.timestamp('requestedAt').defaultTo(db.fn.now());
+    t.timestamp('decidedAt');
+    t.string('decidedBy');
+    t.timestamp('createdAt').defaultTo(db.fn.now());
+    t.timestamp('updatedAt').defaultTo(db.fn.now());
+    t.index(['tenantId', 'ministryId', 'status']);
+    t.index(['tenantId', 'memberId', 'status']);
+  });
+  console.log('Table "ministry_join_requests" created.');
+}
+
 export async function applyFeatureMigrations(db: Knex): Promise<void> {
   await addExtendedMemberColumns(db);
   await addMemberPortalColumns(db);
@@ -519,6 +540,7 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
   await addStatisticsTables(db);
   await addRegisterTables(db);
   await addRegisterExtras(db);
+  await addMinistryJoinRequests(db);
   /* ---------------------------------------------------------------- */
   /* Denomination: decides which portal the church admin gets         */
   /* ---------------------------------------------------------------- */
@@ -707,6 +729,7 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
   }
 
   await repairMinistryMemberLinks(db);
+  await repairMinistryLeaderLinks(db);
   await normalizeStoredMemberPhotos(db);
   await migrateMemberIds(db);
   await migrateOperations(db);

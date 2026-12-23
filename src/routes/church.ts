@@ -5637,6 +5637,93 @@ router.delete('/ministries/:id/members/:memberId', requireRole('CHURCH_ADMIN', '
   }
 });
 
+/* ---- Member join requests for ministries and departments ---------- */
+
+async function manageableMinistry(req: AuthRequest, res: Response, tenantId: string) {
+  const ministry = await db('ministries').where({ id: req.params.id, tenantId }).first();
+  if (!ministry) { res.status(404).json({ error: 'Ministry not found' }); return null; }
+  const role = (req as any).dbUser?.role || req.user?.role;
+  if (role === 'MINISTRY_LEADER' && String(ministry.leaderId || '') !== String(req.user?.uid || '')) {
+    res.status(403).json({ error: 'You can only manage join requests for a ministry you lead.' });
+    return null;
+  }
+  return ministry;
+}
+
+router.get('/ministries/:id/join-requests', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req);
+    const ministry = await manageableMinistry(req, res, tenantId);
+    if (!ministry) return;
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    let query = db('ministry_join_requests as r')
+      .join('members as m', function () {
+        this.on('m.id', '=', 'r.memberId').andOn('m.tenantId', '=', 'r.tenantId');
+      })
+      .where({ 'r.tenantId': tenantId, 'r.ministryId': ministry.id, 'r.status': 'pending' })
+      .select('r.id', 'r.memberId', 'r.ministryId', 'r.requestedAt', 'm.firstName', 'm.lastName', 'm.membershipId', 'm.email', 'm.phone');
+    if (await memberSupportsSoftDelete(db)) query = query.whereNull('m.deletedAt');
+    if (photoFlag) query = query.select(photoFlag.expression);
+    const rows = await query.orderBy('r.requestedAt', 'asc');
+    res.json({
+      data: (rows as any[]).map(row => ({
+        ...row,
+        name: [row.firstName, row.lastName].filter(Boolean).join(' ').trim() || row.membershipId || 'Member',
+        hasPhoto: Boolean(row.hasPhoto),
+      })),
+    });
+  } catch (error) {
+    console.error('GET /ministries/:id/join-requests error:', error);
+    res.status(500).json({ error: 'Failed to load join requests' });
+  }
+});
+
+for (const decision of ['approve', 'reject'] as const) {
+  router.post(`/ministries/:id/join-requests/:requestId/${decision}`, requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER'), async (req: AuthRequest, res) => {
+    try {
+      const tenantId = tid(req);
+      const ministry = await manageableMinistry(req, res, tenantId);
+      if (!ministry) return;
+      const request = await db('ministry_join_requests')
+        .where({ id: req.params.requestId, tenantId, ministryId: ministry.id, status: 'pending' }).first();
+      if (!request) return res.status(404).json({ error: 'Pending join request not found' });
+      const now = new Date();
+      const actor = req.user?.uid || null;
+      if (decision === 'approve') {
+        const supported = await memberSupportsSoftDelete(db);
+        const member = await excludeDeletedMembers(db('members').where({ id: request.memberId, tenantId }), supported).first();
+        if (!member) return res.status(404).json({ error: 'The requesting member could not be found.' });
+        await db.transaction(async trx => {
+          const existing = await trx('ministry_members').where({ tenantId, ministryId: ministry.id, memberId: member.id }).first();
+          if (!existing) {
+            await trx('ministry_members').insert({
+              id: genId('minmem'), tenantId, ministryId: ministry.id, memberId: member.id,
+              name: memberLabel(member), role: 'member', status: 'active',
+              phone: member.phone || null, email: member.email || null,
+              joinedAt: now, createdBy: actor, createdAt: now,
+            });
+          }
+          await trx('ministry_join_requests').where({ id: request.id, tenantId }).update({
+            status: 'approved', decidedAt: now, decidedBy: actor, updatedAt: now,
+          });
+        });
+        const { total } = (await ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db)).count({ total: '*' }).first()) as any;
+        await db('ministries').where({ id: ministry.id, tenantId }).update({ memberCount: Number(total) || 0 });
+        await logActivity(req, 'approve_join_request', 'ministries', ministry.id, `${memberLabel(member)} approved`);
+        return res.json({ success: true, status: 'approved', message: `${memberLabel(member)} was approved and added to ${ministry.name}.` });
+      }
+      await db('ministry_join_requests').where({ id: request.id, tenantId }).update({
+        status: 'rejected', decidedAt: now, decidedBy: actor, updatedAt: now,
+      });
+      await logActivity(req, 'reject_join_request', 'ministries', ministry.id);
+      return res.json({ success: true, status: 'rejected', message: 'The join request was rejected.' });
+    } catch (error) {
+      console.error(`POST /ministries/:id/join-requests/:requestId/${decision} error:`, error);
+      res.status(500).json({ error: `Failed to ${decision} join request` });
+    }
+  });
+}
+
 registerCrud('/expenses', 'expenses', {
   idPrefix: 'exp',
   fields: [
