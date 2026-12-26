@@ -29,6 +29,13 @@ import { pastorService } from '../../services/pastorService';
 
 type Toast = { open: boolean; message: string; severity: 'success' | 'error' | 'info' };
 
+interface PrayerUpdate {
+  id: string;
+  body: string;
+  authorName?: string | null;
+  createdAt: string;
+}
+
 interface Prayer {
   id: string;
   requesterName: string | null;
@@ -40,10 +47,11 @@ interface Prayer {
   followUpDate: string | null;
   notes: string | null;
   createdAt: string;
+  updates?: PrayerUpdate[];
 }
 
 const CATEGORIES = ['general', 'healing', 'family', 'financial', 'thanksgiving', 'guidance'];
-const STATUSES = ['open', 'praying', 'answered', 'closed'];
+const STATUSES = ['open', 'praying', 'closed'];
 const STATUS_COLORS: Record<string, 'warning' | 'info' | 'success' | 'default'> = {
   open: 'warning',
   praying: 'info',
@@ -175,19 +183,36 @@ export default function PastorPrayers() {
                   <Typography variant="caption" color="text.secondary">
                     {p.requesterName || 'Anonymous'} · {new Date(p.createdAt).toLocaleDateString()}
                   </Typography>
+                  {(p.updates || []).length > 0 && (
+                    <Paper variant="outlined" sx={{ p: 1.5, mt: 1.5, bgcolor: 'action.hover' }}>
+                      <Typography variant="caption" fontWeight={700} color="text.secondary">Member updates</Typography>
+                      {(p.updates || []).map((u) => (
+                        <Box key={u.id} sx={{ mt: 0.75 }}>
+                          <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{u.body}</Typography>
+                          <Typography variant="caption" color="text.secondary">{new Date(u.createdAt).toLocaleString()}</Typography>
+                        </Box>
+                      ))}
+                    </Paper>
+                  )}
                   <Box sx={{ mt: 2 }}>
                     <Select
                       size="small"
                       value={p.status}
                       onChange={(e) => changeStatus(p, e.target.value)}
-                      sx={{ minWidth: 140 }}
+                      sx={{ minWidth: 190 }}
                     >
+                      {p.status === 'answered' && (
+                        <MenuItem value="answered" disabled>Answered (marked by member)</MenuItem>
+                      )}
                       {STATUSES.map((s) => (
                         <MenuItem key={s} value={s} sx={{ textTransform: 'capitalize' }}>
                           {s}
                         </MenuItem>
                       ))}
                     </Select>
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
+                      Pastors set Open, Praying or Closed. Only the member marks Answered.
+                    </Typography>
                   </Box>
                 </CardContent>
               </Card>

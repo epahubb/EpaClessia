@@ -95,11 +95,6 @@ export default function MemberEvents() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast>({ open: false, message: '', severity: 'success' });
-  const [checkInDialog, setCheckInDialog] = useState<{ open: boolean; code: string; title: string }>({
-    open: false,
-    code: '',
-    title: '',
-  });
 
   const notify = (message: string, severity: Toast['severity'] = 'success') =>
     setToast({ open: true, message, severity });
@@ -145,24 +140,13 @@ export default function MemberEvents() {
     }
   };
 
-  const handleCheckIn = async (ev: MemberEvent) => {
-    setBusyId(ev.id);
-    try {
-      const res = await eventsService.checkIn(ev.id);
-      setCheckInDialog({ open: true, code: res.checkInCode, title: ev.title });
-      await loadEvents();
-    } catch (e: any) {
-      notify(e?.message || 'Could not check you in', 'error');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const firstName = (user?.name || '').split(' ')[0];
 
   const renderStatusChip = (ev: MemberEvent) => {
+    if (ev.isCancelled)
+      return <Chip size="small" color="error" label="Cancelled" />;
     if (ev.myStatus === 'checked_in')
-      return <Chip size="small" color="success" icon={<CheckCircle2 size={14} />} label="Checked in" />;
+      return <Chip size="small" color="success" icon={<CheckCircle2 size={14} />} label="Attended" />;
     if (ev.myStatus === 'registered')
       return <Chip size="small" color="primary" variant="outlined" icon={<Ticket size={14} />} label="Registered" />;
     return null;
@@ -171,6 +155,13 @@ export default function MemberEvents() {
   const renderActions = (ev: MemberEvent) => {
     const busy = busyId === ev.id;
     const isFull = ev.spotsLeft !== null && ev.spotsLeft <= 0 && ev.myStatus === null;
+    if (ev.isCancelled) {
+      return (
+        <Typography variant="body2" color="error">
+          This event has been cancelled.
+        </Typography>
+      );
+    }
     return (
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         {ev.myStatus === null && (
@@ -180,28 +171,16 @@ export default function MemberEvents() {
             disabled={busy || isFull}
             onClick={() => handleRegister(ev)}
           >
-            {isFull ? 'Fully booked' : 'Register'}
+            {isFull ? 'Fully booked' : 'Register / RSVP'}
           </Button>
         )}
         {ev.myStatus === 'registered' && (
-          <>
-            <Button size="small" variant="contained" color="success" disabled={busy} onClick={() => handleCheckIn(ev)}>
-              Check in
-            </Button>
-            <Button size="small" color="error" disabled={busy} onClick={() => handleCancel(ev)}>
-              Cancel
-            </Button>
-          </>
+          <Button size="small" color="error" variant="outlined" disabled={busy} onClick={() => handleCancel(ev)}>
+            Cancel registration
+          </Button>
         )}
         {ev.myStatus === 'checked_in' && (
-          <Button
-            size="small"
-            variant="outlined"
-            color="success"
-            onClick={() => setCheckInDialog({ open: true, code: ev.myCheckInCode || '', title: ev.title })}
-          >
-            Show code
-          </Button>
+          <Chip size="small" color="success" label="Attendance recorded by church leader" />
         )}
         <Button size="small" startIcon={<CalendarPlus size={16} />} onClick={() => addToCalendar(ev)}>
           Add to calendar
@@ -242,12 +221,17 @@ export default function MemberEvents() {
               <Card sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
                 <CardContent sx={{ flexGrow: 1 }}>
                   <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
-                    <Chip
-                      size="small"
-                      label={ev.category || 'event'}
-                      color={CATEGORY_COLORS[ev.category] || 'default'}
-                      sx={{ textTransform: 'capitalize' }}
-                    />
+                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                      <Chip
+                        size="small"
+                        label={ev.category || 'event'}
+                        color={CATEGORY_COLORS[ev.category] || 'default'}
+                        sx={{ textTransform: 'capitalize' }}
+                      />
+                      {ev.scopeName && (
+                        <Chip size="small" variant="outlined" label={ev.scopeName} />
+                      )}
+                    </Stack>
                     {renderStatusChip(ev)}
                   </Stack>
                   <Typography variant="h6" fontWeight={700} sx={{ mt: 1.5 }}>
@@ -285,29 +269,6 @@ export default function MemberEvents() {
           ))}
         </Grid>
       )}
-
-      <Dialog open={checkInDialog.open} onClose={() => setCheckInDialog({ open: false, code: '', title: '' })}>
-        <DialogTitle>You're checked in!</DialogTitle>
-        <DialogContent sx={{ textAlign: 'center', minWidth: 320 }}>
-          <CheckCircle2 size={48} color="#2e7d32" style={{ marginBottom: 8 }} />
-          <Typography variant="body2" color="text.secondary">
-            {checkInDialog.title}
-          </Typography>
-          <Typography variant="body2" sx={{ mt: 2 }}>
-            Show this code to an usher:
-          </Typography>
-          <Typography
-            variant="h2"
-            fontWeight={800}
-            sx={{ letterSpacing: 8, my: 1, fontFamily: 'monospace' }}
-          >
-            {checkInDialog.code}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCheckInDialog({ open: false, code: '', title: '' })}>Done</Button>
-        </DialogActions>
-      </Dialog>
 
       <Snackbar
         open={toast.open}

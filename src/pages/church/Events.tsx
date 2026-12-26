@@ -1,11 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Box, Typography, Paper, Button, Grid, Table, TableBody, TableCell,
-  TableContainer, TableHead, TableRow, Chip, IconButton, Dialog, DialogTitle,
-  DialogContent, DialogActions, TextField, Alert, CircularProgress, Tooltip,
+  Alert,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  Grid,
+  IconButton,
+  Menu,
   MenuItem,
+  Paper,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Tooltip,
+  Typography,
 } from '@mui/material';
-import { CalendarPlus, Users, QrCode, Trash2, RefreshCw, Calendar, Pencil } from 'lucide-react';
+import { CalendarPlus, MoreVertical, RefreshCw, Calendar, Lock } from 'lucide-react';
 import { churchApi } from '../../services/churchApi';
 
 const toLocalInput = (value?: string | null): string => {
@@ -23,12 +44,28 @@ export const ChurchEventsPage: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ministries, setMinistries] = useState<any[]>([]);
-  useEffect(() => { churchApi.getMinistries().then(setMinistries).catch(() => {}); }, []);
-  const emptyForm = { ministryId: '', name: '', location: '', startTime: '', endTime: '', category: 'service', description: '' };
+  const [groups, setGroups] = useState<any[]>([]);
+  const emptyForm = {
+    ministryId: '',
+    groupId: '',
+    name: '',
+    location: '',
+    startTime: '',
+    endTime: '',
+    category: 'service',
+    description: '',
+  };
   const [form, setForm] = useState<any>(emptyForm);
   const [editing, setEditing] = useState<any | null>(null);
-  const [checkinFor, setCheckinFor] = useState<any | null>(null);
-  const [code, setCode] = useState('');
+  const [menu, setMenu] = useState<{ anchor: HTMLElement | null; event: any | null }>({
+    anchor: null,
+    event: null,
+  });
+
+  useEffect(() => {
+    churchApi.getMinistries().then(setMinistries).catch(() => {});
+    churchApi.getGroups().then(setGroups).catch(() => {});
+  }, []);
 
   const load = async () => {
     setLoading(true);
@@ -40,7 +77,7 @@ export const ChurchEventsPage: React.FC = () => {
       setLoading(false);
     }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, []);
 
   const openCreate = () => {
     setEditing(null);
@@ -53,6 +90,7 @@ export const ChurchEventsPage: React.FC = () => {
     setEditing(event);
     setForm({
       ministryId: event.ministryId || '',
+      groupId: event.groupId || '',
       name: event.title || event.name || '',
       location: event.location || '',
       startTime: toLocalInput(event.startTime),
@@ -68,21 +106,18 @@ export const ChurchEventsPage: React.FC = () => {
     setSaving(true);
     setMsg(null);
     try {
-      // The API field is `title`, but this form has always held it as `name` and
-      // posted the raw form object. The server therefore saw no title and replied
-      // 400 "title and startTime are required", which the old bare `catch` threw
-      // away and reported as a generic failure. Map it explicitly.
       if (!form.name?.trim()) throw { friendlyMessage: 'Please give the event a name.' };
       if (!form.startTime) throw { friendlyMessage: 'Please choose a start time.' };
       if (form.endTime && form.endTime < form.startTime) {
         throw { friendlyMessage: 'The end time cannot be before the start time.' };
       }
+      if (form.ministryId && form.groupId) {
+        throw { friendlyMessage: 'Choose either a ministry/department or a group, not both.' };
+      }
       const payload = {
         title: form.name.trim(),
         ministryId: form.ministryId || null,
-        // `datetime-local` gives "2026-08-22T09:30" with no zone. Sending it as
-        // an ISO string keeps the time the user actually typed instead of
-        // letting the server reinterpret a half-formed value.
+        groupId: form.groupId || null,
         startTime: new Date(form.startTime).toISOString(),
         endTime: form.endTime ? new Date(form.endTime).toISOString() : null,
         category: form.category || 'service',
@@ -97,8 +132,6 @@ export const ChurchEventsPage: React.FC = () => {
       setForm(emptyForm);
       await load();
     } catch (e: any) {
-      // Surface what the server actually said, so a validation problem is
-      // readable instead of hidden behind one generic sentence.
       setMsg({
         type: 'error',
         text: e?.friendlyMessage || e?.response?.data?.error || (editing ? 'Failed to update event.' : 'Failed to create event.'),
@@ -108,31 +141,37 @@ export const ChurchEventsPage: React.FC = () => {
     }
   };
 
-  const remove = async (id: string) => {
-    if (!window.confirm('Delete this event?')) return;
-    try { await churchApi.deleteEvent(id); await load(); } catch { setMsg({ type: 'error', text: 'Delete failed.' }); }
-  };
-
-  const doCheckin = async () => {
-    if (!checkinFor) return;
+  const cancelEvent = async (event: any) => {
+    if (!window.confirm(`Cancel "${event.title}"? Registered members will be notified.`)) return;
     try {
-      await churchApi.checkIn(checkinFor.id, { code });
-      setMsg({ type: 'success', text: 'Attendance recorded.' });
-      setCheckinFor(null); setCode('');
-    } catch {
-      setMsg({ type: 'error', text: 'Check-in failed. Verify the code.' });
+      const res = await churchApi.cancelEvent(event.id);
+      setMsg({ type: 'success', text: res?.message || 'Event cancelled.' });
+      await load();
+    } catch (e: any) {
+      setMsg({ type: 'error', text: e?.response?.data?.error || 'Could not cancel this event.' });
     }
   };
+
+  const statusChip = (ev: any) => {
+    if ((ev.status || 'scheduled') === 'cancelled') return <Chip size="small" color="error" label="Cancelled" />;
+    if (ev.isPast) return <Chip size="small" label="Past · locked" icon={<Lock size={12} />} />;
+    return <Chip size="small" color="success" label="Upcoming" />;
+  };
+
+  const audience = (ev: any) =>
+    ev.ministryName || (ev.ministryId ? 'Ministry event' : ev.groupName || (ev.groupId ? 'Group event' : 'Church-wide'));
 
   return (
     <Box sx={{ p: { xs: 2, md: 3 } }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, mb: 3 }}>
         <Box>
-          <Typography variant="h4" fontWeight={800} sx={{ letterSpacing: '-0.5px' }}>Events & Services</Typography>
-          <Typography variant="body2" color="text.secondary">Plan services, programmes, and run attendance check-in.</Typography>
+          <Typography variant="h4" fontWeight={800} sx={{ letterSpacing: '-0.5px' }}>Events &amp; Services</Typography>
+          <Typography variant="body2" color="text.secondary">
+            Plan church-wide services or events for a ministry, department or group. Past events are locked.
+          </Typography>
         </Box>
         <Box sx={{ display: 'flex', gap: 1.5 }}>
-          <Button variant="outlined" startIcon={<RefreshCw size={18} />} onClick={load} sx={{ borderRadius: 2 }}>Refresh</Button>
+          <Button variant="outlined" startIcon={<RefreshCw size={18} />} onClick={() => void load()} sx={{ borderRadius: 2 }}>Refresh</Button>
           <Button variant="contained" startIcon={<CalendarPlus size={18} />} onClick={openCreate} sx={{ borderRadius: 2, fontWeight: 700 }}>New Event</Button>
         </Box>
       </Box>
@@ -154,49 +193,127 @@ export const ChurchEventsPage: React.FC = () => {
                 <TableRow>
                   <TableCell sx={{ fontWeight: 700 }}>Event</TableCell>
                   <TableCell sx={{ fontWeight: 700 }}>When</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Audience</TableCell>
                   <TableCell sx={{ fontWeight: 700 }}>Location</TableCell>
-                  <TableCell sx={{ fontWeight: 700 }}>Check-in code</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Registered</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 700 }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {events.map((ev) => (
-                  <TableRow key={ev.id} hover>
-                    <TableCell>
-                      <Typography variant="body2" fontWeight={700}>{ev.name || ev.title}</Typography>
-                      <Typography variant="caption" color="text.secondary">{ev.description}</Typography>
-                    </TableCell>
-                    <TableCell>{ev.startTime ? new Date(ev.startTime).toLocaleString() : '—'}</TableCell>
-                    <TableCell>{ev.location || '—'}</TableCell>
-                    <TableCell>{ev.checkinCode ? <Chip size="small" label={ev.checkinCode} color="primary" /> : '—'}</TableCell>
-                    <TableCell align="right">
-                      <Tooltip title="Check-in"><IconButton size="small" onClick={() => setCheckinFor(ev)}><QrCode size={18} /></IconButton></Tooltip>
-                      <Tooltip title="Edit event"><IconButton size="small" onClick={() => openEdit(ev)}><Pencil size={17} /></IconButton></Tooltip>
-                      <Tooltip title="Delete"><IconButton size="small" color="error" onClick={() => remove(ev.id)}><Trash2 size={18} /></IconButton></Tooltip>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {events.map((ev) => {
+                  const locked = ev.locked || ev.isPast || (ev.status || 'scheduled') === 'cancelled';
+                  const canManage = Boolean(ev.canManage) && !locked;
+                  return (
+                    <TableRow key={ev.id} hover>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={700}>{ev.title || ev.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">{ev.description}</Typography>
+                      </TableCell>
+                      <TableCell>{ev.startTime ? new Date(ev.startTime).toLocaleString() : '—'}</TableCell>
+                      <TableCell>{audience(ev)}</TableCell>
+                      <TableCell>{ev.location || '—'}</TableCell>
+                      <TableCell>{Number(ev.registeredCount || 0)}</TableCell>
+                      <TableCell>{statusChip(ev)}</TableCell>
+                      <TableCell align="right">
+                        {canManage ? (
+                          <Tooltip title="Event actions">
+                            <IconButton
+                              size="small"
+                              aria-label="Event actions"
+                              onClick={(e) => setMenu({ anchor: e.currentTarget, event: ev })}
+                            >
+                              <MoreVertical size={18} />
+                            </IconButton>
+                          </Tooltip>
+                        ) : (
+                          <Tooltip title={locked ? 'Past or cancelled events are locked to keep history correct.' : 'Only the creator, a pastor or an admin can manage this event.'}>
+                            <Lock size={16} style={{ opacity: 0.45 }} />
+                          </Tooltip>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </TableContainer>
         )}
       </Paper>
 
+      <Menu anchorEl={menu.anchor} open={Boolean(menu.anchor)} onClose={() => setMenu({ anchor: null, event: null })}>
+        <MenuItem onClick={() => { const ev = menu.event; setMenu({ anchor: null, event: null }); if (ev) openEdit(ev); }}>
+          Edit
+        </MenuItem>
+        <MenuItem sx={{ color: 'error.main' }} onClick={() => { const ev = menu.event; setMenu({ anchor: null, event: null }); if (ev) void cancelEvent(ev); }}>
+          Cancel event
+        </MenuItem>
+      </Menu>
+
       <Dialog open={open} onClose={() => { if (!saving) { setOpen(false); setEditing(null); } }} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ fontWeight: 800 }}>{editing ? 'Edit event' : 'Create event'}</DialogTitle>
         <DialogContent>
-          <Grid container spacing={2} sx={{ mt: 0.5 }}><Grid size={{ xs: 12 }}><TextField select fullWidth label="Ministry (optional)" value={form.ministryId} onChange={e => setForm({ ...form, ministryId: e.target.value })}><MenuItem value="">Church-wide / unassigned</MenuItem>{ministries.map(m => <MenuItem key={m.id} value={m.id}>{m.name}</MenuItem>)}</TextField></Grid>
-            <Grid size={{ xs: 12 }}><TextField fullWidth label="Event name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Grid>
-            <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth required type="datetime-local" label="Start time" InputLabelProps={{ shrink: true }} value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} helperText="Required" /></Grid>
-            <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth type="datetime-local" label="End time" InputLabelProps={{ shrink: true }} value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} helperText="Optional" /></Grid>
-            <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth select label="Type" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-              {[['service', 'Service'], ['programme', 'Programme'], ['meeting', 'Meeting'], ['conference', 'Conference'], ['outreach', 'Outreach'], ['other', 'Other']].map(([v, l]) => (
-                <MenuItem key={v} value={v}>{l}</MenuItem>
-              ))}
-            </TextField></Grid>
-            <Grid size={{ xs: 12, sm: 6 }}><TextField fullWidth label="Location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Grid>
-            <Grid size={{ xs: 12 }}><TextField fullWidth multiline minRows={2} label="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Grid>
+          <Grid container spacing={2} sx={{ mt: 0.5 }}>
+            <Grid size={{ xs: 12 }}>
+              <TextField
+                select
+                fullWidth
+                label="Audience — ministry / department (optional)"
+                SelectProps={{ native: true }}
+                value={form.ministryId}
+                onChange={(e) => setForm({ ...form, ministryId: e.target.value, groupId: '' })}
+              >
+                <option value="">Church-wide (or choose a group below)</option>
+                {ministries.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name}{m.type === 'department' ? ' (department)' : ''}</option>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField
+                select
+                fullWidth
+                label="Audience — group (optional)"
+                SelectProps={{ native: true }}
+                value={form.groupId}
+                onChange={(e) => setForm({ ...form, groupId: e.target.value, ministryId: '' })}
+              >
+                <option value="">No group</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField fullWidth label="Event name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth required type="datetime-local" label="Start time" InputLabelProps={{ shrink: true }} value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} helperText="Required" />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth type="datetime-local" label="End time" InputLabelProps={{ shrink: true }} value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} helperText="Optional" />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth select label="Type" SelectProps={{ native: true }} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                <option value="service">Service</option>
+                <option value="programme">Programme</option>
+                <option value="meeting">Meeting</option>
+                <option value="conference">Conference</option>
+                <option value="outreach">Outreach</option>
+                <option value="other">Other</option>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField fullWidth label="Location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+            </Grid>
+            <Grid size={{ xs: 12 }}>
+              <TextField fullWidth multiline minRows={2} label="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            </Grid>
           </Grid>
+          <Alert severity="info" sx={{ mt: 2 }}>
+            A ministry/department or group event is visible only to members of that unit. Leave both empty for a church-wide event.
+            {editing ? ' Past and cancelled events cannot be edited.' : ''}
+          </Alert>
         </DialogContent>
         <DialogActions sx={{ p: 2.5 }}>
           <Button onClick={() => { setOpen(false); setEditing(null); }} disabled={saving}>Cancel</Button>
@@ -206,19 +323,7 @@ export const ChurchEventsPage: React.FC = () => {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={!!checkinFor} onClose={() => setCheckinFor(null)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1 }}><Users size={20} /> Attendance check-in</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Enter the member's check-in code for <strong>{checkinFor?.title || checkinFor?.name}</strong>.
-          </Typography>
-          <TextField fullWidth label="Check-in code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-        </DialogContent>
-        <DialogActions sx={{ p: 2.5 }}>
-          <Button onClick={() => setCheckinFor(null)}>Cancel</Button>
-          <Button variant="contained" onClick={doCheckin} disabled={!code} sx={{ fontWeight: 700 }}>Record</Button>
-        </DialogActions>
-      </Dialog>
+      <Divider sx={{ mt: 3 }} />
     </Box>
   );
 };

@@ -236,7 +236,16 @@ router.get('/prayers', async (req: AuthRequest, res) => {
     if (status) q = q.andWhere({ status: String(status) });
     if (category) q = q.andWhere({ category: String(category) });
     const rows = await q.orderBy('createdAt', 'desc').limit(200);
-    res.json({ data: rows });
+    const ids = (rows as any[]).map((r) => r.id);
+    const updates = ids.length
+      ? await db('prayer_updates').where({ tenantId }).whereIn('prayerId', ids).orderBy('createdAt', 'asc').catch(() => [])
+      : [];
+    const byPrayer = new Map<string, any[]>();
+    for (const u of updates as any[]) {
+      if (!byPrayer.has(u.prayerId)) byPrayer.set(u.prayerId, []);
+      byPrayer.get(u.prayerId)!.push({ id: u.id, body: u.body, authorName: u.authorName || null, createdAt: u.createdAt });
+    }
+    res.json({ data: (rows as any[]).map((r) => ({ ...r, updates: byPrayer.get(r.id) || [] })) });
   } catch (error) {
     console.error('pastor prayers list error:', error);
     res.status(500).json({ error: 'Failed to load prayer requests' });
@@ -276,6 +285,11 @@ router.put('/prayers/:id', async (req: AuthRequest, res) => {
     const tenantId = tid(req);
     const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
     if (!existing) return res.status(404).json({ error: 'Prayer request not found' });
+    // Pastors can shepherd a request through Open -> Praying -> Closed. The
+    // member alone marks it Answered, because only they know when God answered.
+    if ('status' in req.body && !['open', 'praying', 'closed'].includes(String(req.body.status))) {
+      return res.status(400).json({ error: 'Pastors can set a prayer request to Open, Praying or Closed. Only the member can mark it Answered.' });
+    }
     const allowed = ['status', 'category', 'assignedTo', 'followUpDate', 'notes', 'isPrivate', 'request', 'requesterName'];
     const updates: any = { updatedAt: new Date() };
     for (const k of allowed) if (k in req.body) updates[k] = req.body[k];

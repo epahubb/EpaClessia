@@ -14,9 +14,11 @@ export interface MemberEvent {
   imageUrl?: string | null;
   registeredCount: number;
   spotsLeft: number | null;
-  myStatus: 'registered' | 'checked_in' | 'checked_out' | null;
+  myStatus: 'registered' | 'checked_in' | 'checked_out' | 'cancelled' | null;
   myAttendanceId: number | null;
-  myCheckInCode: string | null;
+  status?: string;
+  isCancelled?: boolean;
+  scopeName?: string | null;
 }
 
 export interface EventsResponse {
@@ -49,9 +51,9 @@ export const eventsService = {
     const { data } = await api.post(`/member/events/${eventId}/cancel`);
     return data;
   },
-  async checkIn(eventId: string): Promise<CheckInResponse> {
-    const { data } = await api.post(`/member/events/${eventId}/checkin`);
-    return data;
+  /** Self check-in is disabled; kept only so stale callers fail loudly. */
+  async checkIn(_eventId: string): Promise<CheckInResponse> {
+    throw new Error('Self check-in is no longer available. A leader will mark attendance at the event.');
   },
 };
 

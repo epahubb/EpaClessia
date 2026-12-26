@@ -728,6 +728,77 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
     console.log('Table "minutes" created.');
   }
 
+  /* ---------------------------------------------------------------- */
+  /* Event lifecycle + audience scoping                                 */
+  /* ---------------------------------------------------------------- */
+  // Events can be church-wide (no ministryId/groupId), ministry/department
+  // scoped, or group scoped. Cancelling preserves the record for history and
+  // separates it from an active upcoming event.
+  await addColumn(db, 'events', 'status', (t) => t.string('status').defaultTo('scheduled'));
+  await addColumn(db, 'events', 'cancelledAt', (t) => t.timestamp('cancelledAt'));
+  await addColumn(db, 'events', 'cancelledBy', (t) => t.string('cancelledBy'));
+  await addColumn(db, 'events', 'groupId', (t) => t.string('groupId'));
+
+  /* ---------------------------------------------------------------- */
+  /* Tasks: assigned member, report, comments and completion trail      */
+  /* ---------------------------------------------------------------- */
+  await addColumn(db, 'ministry_tasks', 'assigneeMemberId', (t) => t.string('assigneeMemberId'));
+  await addColumn(db, 'ministry_tasks', 'createdByName', (t) => t.string('createdByName'));
+  await addColumn(db, 'ministry_tasks', 'report', (t) => t.text('report'));
+  await addColumn(db, 'ministry_tasks', 'completedBy', (t) => t.string('completedBy'));
+  await addColumn(db, 'ministry_tasks', 'reopenedAt', (t) => t.timestamp('reopenedAt'));
+
+  if (!(await db.schema.hasTable('task_comments'))) {
+    await db.schema.createTable('task_comments', (t) => {
+      t.string('id').primary();
+      t.string('tenantId').notNullable();
+      t.string('taskId').notNullable();
+      t.string('authorId');
+      t.string('authorName');
+      t.string('authorRole');
+      t.text('body').notNullable();
+      t.timestamp('createdAt').defaultTo(db.fn.now());
+      t.index(['tenantId', 'taskId']);
+    });
+    console.log('Table "task_comments" created.');
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Prayer request updates (member corrections after prayer begins)    */
+  /* ---------------------------------------------------------------- */
+  if (!(await db.schema.hasTable('prayer_updates'))) {
+    await db.schema.createTable('prayer_updates', (t) => {
+      t.string('id').primary();
+      t.string('tenantId').notNullable();
+      t.string('prayerId').notNullable();
+      t.string('authorId');
+      t.string('authorName');
+      t.text('body').notNullable();
+      t.timestamp('createdAt').defaultTo(db.fn.now());
+      t.index(['tenantId', 'prayerId']);
+    });
+    console.log('Table "prayer_updates" created.');
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Web Push subscriptions (Android / iOS installed PWA)               */
+  /* ---------------------------------------------------------------- */
+  if (!(await db.schema.hasTable('push_subscriptions'))) {
+    await db.schema.createTable('push_subscriptions', (t) => {
+      t.string('id').primary();
+      t.string('tenantId').notNullable();
+      t.string('userId').notNullable();
+      t.string('endpoint', 512).notNullable();
+      t.string('p256dh').notNullable();
+      t.string('auth').notNullable();
+      t.string('userAgent');
+      t.timestamp('createdAt').defaultTo(db.fn.now());
+      t.timestamp('updatedAt').defaultTo(db.fn.now());
+      t.index(['tenantId', 'userId']);
+    });
+    console.log('Table "push_subscriptions" created.');
+  }
+
   await repairMinistryMemberLinks(db);
   await repairMinistryLeaderLinks(db);
   await normalizeStoredMemberPhotos(db);

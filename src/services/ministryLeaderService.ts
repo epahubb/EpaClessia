@@ -27,15 +27,15 @@ export const ministryLeaderService = {
 
   // Tasks
   getTasks: async (ministryId: string) => {
-    const response = await api.get(`/ministry-leader/ministries/${ministryId}/tasks`);
-    return response.data;
+    const response = await api.get('/tasks', { params: { ministryId, tab: 'all' } });
+    return response.data?.data || [];
   },
   createTask: async (ministryId: string, data: Partial<Task>) => {
-    const response = await api.post(`/ministry-leader/ministries/${ministryId}/tasks`, data);
+    const response = await api.post('/tasks', { ...data, ministryId });
     return response.data;
   },
   updateTask: async (taskId: string, data: Partial<Task>) => {
-    const response = await api.put(`/ministry-leader/tasks/${taskId}`, data);
+    const response = await api.put(`/tasks/${taskId}`, data);
     return response.data;
   },
 

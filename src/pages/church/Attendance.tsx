@@ -2,17 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box, Typography, Paper, Tabs, Tab, TextField, MenuItem, Alert, CircularProgress,
 } from '@mui/material';
-import { QrCode, ClipboardList, Fingerprint } from 'lucide-react';
+import { ClipboardList, Fingerprint } from 'lucide-react';
 import { churchApi } from '../../services/churchApi';
-import QrAttendancePanel from '../../components/attendance/QrAttendancePanel';
 import RollCallPanel from '../../components/attendance/RollCallPanel';
 import BiometricDevicesPanel from '../../components/attendance/BiometricDevicesPanel';
 
 /**
- * Attendance can be taken three ways, so each gets its own tab:
- *  - QR code    : members scan from their own phone
- *  - Roll call  : an admin, pastor or secretary marks people manually
+ * Attendance is recorded by leaders:
+ *  - Roll call : a leader ticks names present for an event
  *  - Biometric  : ZKTeco terminals post punches on their own
+ *
+ * Members no longer self check in (neither by QR nor by button); they only
+ * register/RSVP for events.
  */
 export const ChurchAttendancePage: React.FC = () => {
   const [tab, setTab] = useState(0);
@@ -41,15 +42,15 @@ export const ChurchAttendancePage: React.FC = () => {
   );
   const eventName = selectedEvent?.name || selectedEvent?.title;
 
-  // QR and roll call are both per-event; biometric devices are church-wide.
-  const needsEvent = tab === 0 || tab === 1;
+  // Roll call is per-event; biometric devices are church-wide.
+  const needsEvent = tab === 0;
 
   return (
     <Box sx={{ p: { xs: 2, md: 3 } }}>
       <Box sx={{ mb: 3 }}>
         <Typography variant="h4" fontWeight={800} sx={{ letterSpacing: '-0.5px' }}>Attendance</Typography>
         <Typography variant="body2" color="text.secondary">
-          Record attendance by QR code, by manual roll call, or from a biometric device.
+          Leaders mark attendance manually by ticking names present at the event, or receive punches from a biometric device.
         </Typography>
       </Box>
 
@@ -63,7 +64,6 @@ export const ChurchAttendancePage: React.FC = () => {
           scrollButtons="auto"
           sx={{ px: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}
         >
-          <Tab icon={<QrCode size={18} />} iconPosition="start" label="QR code" sx={{ minHeight: 56, fontWeight: 600 }} />
           <Tab icon={<ClipboardList size={18} />} iconPosition="start" label="Roll call" sx={{ minHeight: 56, fontWeight: 600 }} />
           <Tab icon={<Fingerprint size={18} />} iconPosition="start" label="Biometric devices" sx={{ minHeight: 56, fontWeight: 600 }} />
         </Tabs>
@@ -95,9 +95,8 @@ export const ChurchAttendancePage: React.FC = () => {
         </Alert>
       ) : (
         <>
-          {tab === 0 && <QrAttendancePanel eventId={selected} eventName={eventName} />}
-          {tab === 1 && <RollCallPanel eventId={selected} />}
-          {tab === 2 && <BiometricDevicesPanel />}
+          {tab === 0 && <RollCallPanel eventId={selected} />}
+          {tab === 1 && <BiometricDevicesPanel />}
         </>
       )}
     </Box>

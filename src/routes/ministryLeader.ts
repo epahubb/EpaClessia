@@ -1,4 +1,4 @@
-import { Router, Response, NextFunction } from 'express';
+﻿import { Router, Response, NextFunction } from 'express';
 import db from '../lib/db';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { memberSupportsSoftDelete } from '../lib/memberSoftDelete';
@@ -336,71 +336,14 @@ router.get('/ministries/:id/tasks', async (req: AuthRequest, res) => {
   }
 });
 
-router.post('/ministries/:id/tasks', async (req: AuthRequest, res) => {
-  try {
-    const ministry = await requireMinistry(req, res, req.params.id);
-    if (!ministry) return;
-    const { title, description, assigneeId, assigneeName, priority, dueDate, status } = req.body || {};
-    if (!title || !String(title).trim()) {
-      return res.status(400).json({ error: 'Task title is required' });
-    }
-    const now = new Date();
-    const record = {
-      id: genId('mtask'),
-      tenantId: tid(req),
-      ministryId: req.params.id,
-      title: String(title).trim(),
-      description: description || null,
-      assigneeId: assigneeId || null,
-      assigneeName: assigneeName || null,
-      status: status || 'todo',
-      priority: priority || 'medium',
-      dueDate: dueDate ? new Date(dueDate) : null,
-      completedAt: null,
-      createdBy: uid(req),
-      createdAt: now,
-      updatedAt: now,
-    };
-    await db('ministry_tasks').insert(record);
-    res.status(201).json(record);
-  } catch (error) {
-    console.error('createMinistryTask error:', error);
-    res.status(500).json({ error: 'Failed to create task' });
-  }
+router.post('/ministries/:id/tasks', async (_req: AuthRequest, res) => {
+  res.status(410).json({ error: 'Use POST /api/v1/tasks to assign a task to a member with a portal account.' });
 });
 
-router.put('/tasks/:taskId', async (req: AuthRequest, res) => {
-  try {
-    const existing = await db('ministry_tasks')
-      .where({ id: req.params.taskId, tenantId: tid(req) })
-      .first();
-    if (!existing) return res.status(404).json({ error: 'Task not found' });
-    const ministry = await requireMinistry(req, res, existing.ministryId);
-    if (!ministry) return;
-    const patch: any = { updatedAt: new Date() };
-    for (const f of ['title', 'description', 'assigneeId', 'assigneeName', 'status', 'priority']) {
-      if (req.body[f] !== undefined) patch[f] = req.body[f];
-    }
-    if (req.body.dueDate !== undefined) {
-      patch.dueDate = req.body.dueDate ? new Date(req.body.dueDate) : null;
-    }
-    // Auto-stamp completion time when a task is marked done.
-    if (req.body.status === 'done' && existing.status !== 'done') {
-      patch.completedAt = new Date();
-    }
-    if (req.body.status && req.body.status !== 'done') {
-      patch.completedAt = null;
-    }
-    await db('ministry_tasks').where({ id: req.params.taskId }).update(patch);
-    const updated = await db('ministry_tasks').where({ id: req.params.taskId }).first();
-    res.json(updated);
-  } catch (error) {
-    console.error('updateMinistryTask error:', error);
-    res.status(500).json({ error: 'Failed to update task' });
-  }
+router.put('/tasks/:taskId', async (_req: AuthRequest, res) => {
+  res.status(410).json({ error: 'Use PUT /api/v1/tasks/:id so creator, assignee and completed-task lock rules are enforced.' });
 });
 
-/* ------------------------------------------------------------------ */
 /* Ministry-scoped events                                             */
 /* ------------------------------------------------------------------ */
 router.get('/ministries/:id/events', async (req: AuthRequest, res) => {
@@ -411,7 +354,18 @@ router.get('/ministries/:id/events', async (req: AuthRequest, res) => {
       .where({ tenantId: tid(req), ministryId: req.params.id })
       .orderBy('startTime', 'desc')
       .catch(() => []);
-    res.json(events);
+    const now = Date.now();
+    res.json((events as any[]).map((ev) => {
+      const isPast = ev.startTime ? new Date(ev.startTime).getTime() < now : false;
+      const status = ev.status || 'scheduled';
+      return {
+        ...ev,
+        status,
+        isPast,
+        locked: isPast || status === 'cancelled',
+        canManage: isPrivileged(req) || String(ev.createdBy || '') === uid(req),
+      };
+    }));
   } catch (error) {
     console.error('getMinistryEvents error:', error);
     res.status(500).json({ error: 'Failed to load events' });
@@ -437,6 +391,7 @@ router.post('/ministries/:id/events', async (req: AuthRequest, res) => {
       startTime: startTime ? new Date(startTime) : null,
       endTime: endTime ? new Date(endTime) : null,
       category: category || 'ministry',
+      status: 'scheduled',
       createdBy: uid(req),
       createdAt: now,
     };

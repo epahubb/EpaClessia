@@ -168,7 +168,7 @@ export default function PastorReports() {
                 <XAxis dataKey="month" />
                 <YAxis />
                 <Tooltip />
-                <Bar dataKey="value" fill="#6366f1" name="Check-ins" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="value" fill="#6366f1" name="Recorded attendance" radius={[4, 8, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </Paper>

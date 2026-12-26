@@ -103,8 +103,8 @@ test('group roll call, soft-deleted member recovery, and event editing on real P
       { id: 'm4', tenantId: 'a', firstName: 'Esi', lastName: 'Other', membershipId: '000004', membershipStatus: 'active', groupId: 'g2', groupName: 'Other Cell', photo, photoMimeType: 'image/png', createdAt: new Date('2026-01-04') },
     ]);
     await sql('events').insert([
-      { id: 'ev1', tenantId: 'a', title: 'Sunday Service', startTime: new Date('2026-10-04T09:00:00Z'), endTime: new Date('2026-10-04T11:00:00Z'), category: 'service', location: 'Main Hall', createdAt: new Date('2026-09-01') },
-      { id: 'ev2', tenantId: 'b', title: 'Foreign Service', startTime: new Date('2026-10-04T09:00:00Z'), createdAt: new Date('2026-09-01') },
+      { id: 'ev1', tenantId: 'a', title: 'Sunday Service', startTime: new Date('2030-10-04T09:00:00Z'), endTime: new Date('2030-10-04T11:00:00Z'), category: 'service', location: 'Main Hall', createdAt: new Date('2026-09-01') },
+      { id: 'ev2', tenantId: 'b', title: 'Foreign Service', startTime: new Date('2030-10-04T09:00:00Z'), createdAt: new Date('2026-09-01') },
     ]);
 
     const app = express();
@@ -237,8 +237,8 @@ test('group roll call, soft-deleted member recovery, and event editing on real P
         description: 'Updated gathering',
         location: 'Main Hall',
         category: 'programme',
-        startTime: '2026-10-04T10:00:00.000Z',
-        endTime: '2026-10-04T12:30:00.000Z',
+        startTime: '2030-10-04T10:00:00.000Z',
+        endTime: '2030-10-04T12:30:00.000Z',
         ministryId: null,
       }, 'PUT');
       assert.equal(updated.status, 200, JSON.stringify(updated.body));
@@ -246,8 +246,8 @@ test('group roll call, soft-deleted member recovery, and event editing on real P
       assert.equal(stored.title, 'Sunday Celebration');
       assert.equal(stored.location, 'Main Hall');
       assert.equal(stored.category, 'programme');
-      assert.equal(new Date(stored.startTime).toISOString(), '2026-10-04T10:00:00.000Z');
-      assert.equal(new Date(stored.endTime).toISOString(), '2026-10-04T12:30:00.000Z');
+      assert.equal(new Date(stored.startTime).toISOString(), '2030-10-04T10:00:00.000Z');
+      assert.equal(new Date(stored.endTime).toISOString(), '2030-10-04T12:30:00.000Z');
       assert.equal(stored.ministryId, null);
 
       const cleared = await request('/church/events/ev1', 'admin', { location: '', description: '', endTime: null }, 'PUT');
@@ -258,7 +258,7 @@ test('group roll call, soft-deleted member recovery, and event editing on real P
       assert.equal(storedCleared.endTime, null);
 
       assert.equal((await request('/church/events/ev1', 'admin', { title: '   ' }, 'PUT')).status, 400);
-      assert.equal((await request('/church/events/ev1', 'admin', { startTime: '2026-10-04T12:00:00.000Z', endTime: '2026-10-04T11:00:00.000Z' }, 'PUT')).status, 400);
+      assert.equal((await request('/church/events/ev1', 'admin', { startTime: '2030-10-04T12:00:00.000Z', endTime: '2030-10-04T11:00:00.000Z' }, 'PUT')).status, 400);
       assert.equal((await request('/church/events/ev1', 'admin', { startTime: 'not-a-date' }, 'PUT')).status, 400);
       assert.equal((await request('/church/events/ev1', 'admin', {}, 'PUT')).status, 400);
       assert.equal((await request('/church/events/ev2', 'admin', { title: 'Foreign edit' }, 'PUT')).status, 404);

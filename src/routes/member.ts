@@ -1,4 +1,4 @@
-import memberEngagementRouter from './memberEngagement';
+﻿import memberEngagementRouter from './memberEngagement';
 import { allocateMemberId } from '../lib/memberIds';
 import { decodeProfileImageDataUrl } from '../lib/profileImages';
 import { ImageValidationError, toDataUrl } from '../lib/images';
@@ -295,7 +295,7 @@ router.post('/dues/:id/initialize', async (req: AuthRequest, res) => {
     }
 
     const collection = await churchCollectionFor(tenantId, amount);
-    if (String(dues.currency || 'GHS').toUpperCase() !== String(collection.gateway.currency || 'GHS').toUpperCase()) return res.status(400).json({ error: 'This dues currency is not supported by your church’s online payment gateway. Please contact the finance office for an offline payment.' });
+    if (String(dues.currency || 'GHS').toUpperCase() !== String(collection.gateway.currency || 'GHS').toUpperCase()) return res.status(400).json({ error: 'This dues currency is not supported by your churchâ€™s online payment gateway. Please contact the finance office for an offline payment.' });
     const reference = genId('duespay');
     await db('member_dues_payments').insert({
       id: genId('duepay'),
@@ -411,7 +411,7 @@ router.get('/giving/statement', async (req: AuthRequest, res) => {
         date: g.createdAt,
         amount: Number(g.amount || 0),
         purpose: g.purpose || 'General',
-        method: g.paymentMethod || '—',
+        method: g.paymentMethod || 'â€”',
         reference: g.reference || null,
       })),
     });
@@ -546,16 +546,49 @@ const ACTIVE_ATT = ['registered', 'checked_in', 'checked_out'];
 
 router.get('/events', async (req: AuthRequest, res) => {
   try {
-    const { tenantId } = ctx(req);
+    const { tenantId, member, user } = ctx(req);
     const identity = memberIdentity(req);
-    // Include events that started within the last 6 hours so members can still
-    // self check-in to a service that is currently underway.
+    // Include events that started within the last 6 hours so a service underway
+    // is still visible. Members only see church-wide events plus events of
+    // ministries/departments they belong to and their own group.
     const since = new Date(Date.now() - 6 * 60 * 60 * 1000);
-    const events = await db('events')
+    const allEvents = await db('events')
       .where({ tenantId })
       .andWhere('startTime', '>=', since)
       .orderBy('startTime', 'asc')
-      .limit(100);
+      .limit(200);
+
+    const myMinistries = new Set<string>();
+    if (member) {
+      if (member.ministryId) myMinistries.add(String(member.ministryId));
+      const links = await db('ministry_members')
+        .where({ tenantId })
+        .where({ memberId: member.id })
+        .where(function () { this.whereNull('status').orWhereNot('status', 'inactive'); })
+        .select('ministryId')
+        .catch(() => []);
+      for (const link of links as any[]) if (link.ministryId) myMinistries.add(String(link.ministryId));
+    }
+    // Leaders also see events for the unit they lead even if their own member
+    // record is not on its roster.
+    const ledMinistries = await db('ministries')
+      .where({ tenantId, leaderId: user.uid })
+      .select('id')
+      .catch(() => []);
+    for (const row of ledMinistries as any[]) if (row.id) myMinistries.add(String(row.id));
+    const ledGroups = await db('church_groups')
+      .where({ tenantId, leaderId: user.uid })
+      .select('id')
+      .catch(() => []);
+    const myGroupIds = new Set<string>(
+      [member?.groupId, ...ledGroups.map((g: any) => g.id)].filter(Boolean).map(String),
+    );
+
+    const events = (allEvents as any[]).filter((e) => {
+      if (e.ministryId) return myMinistries.has(String(e.ministryId));
+      if (e.groupId) return myGroupIds.has(String(e.groupId));
+      return true; // church-wide event
+    });
 
     const eventIds = events.map((e: any) => e.id);
     const countsByEvent: Record<string, number> = {};
@@ -574,17 +607,32 @@ router.get('/events', async (req: AuthRequest, res) => {
       const mine = await db('event_attendance')
         .where({ tenantId, memberId: identity })
         .whereIn('eventId', eventIds)
-        .whereIn('status', ACTIVE_ATT);
+        .whereIn('status', [...ACTIVE_ATT, 'cancelled']);
       for (const a of mine as any[]) mineByEvent[a.eventId] = a;
     }
 
+    const ministryIds = [...new Set(events.filter((e: any) => e.ministryId).map((e: any) => String(e.ministryId)))];
+    const groupIds = [...new Set(events.filter((e: any) => e.groupId).map((e: any) => String(e.groupId)))];
+    const [ministryRows, groupRows] = await Promise.all([
+      ministryIds.length ? db('ministries').where({ tenantId }).whereIn('id', ministryIds).select('id', 'name') : [],
+      groupIds.length ? db('church_groups').where({ tenantId }).whereIn('id', groupIds).select('id', 'name') : [],
+    ]);
+    const ministryMap = new Map<string, string>((ministryRows as any[]).map((m) => [String(m.id), m.name]));
+    const groupMap = new Map<string, string>((groupRows as any[]).map((g) => [String(g.id), g.name]));
+
     const data = events.map((e: any) => ({
       ...e,
+      status: e.status || 'scheduled',
+      isCancelled: (e.status || 'scheduled') === 'cancelled',
+      scopeName: e.ministryId
+        ? ministryMap.get(String(e.ministryId)) || 'Ministry event'
+        : e.groupId
+          ? groupMap.get(String(e.groupId)) || 'Group event'
+          : 'Church-wide',
       registeredCount: countsByEvent[e.id] || 0,
       spotsLeft: e.capacity ? Math.max(0, Number(e.capacity) - (countsByEvent[e.id] || 0)) : null,
       myStatus: mineByEvent[e.id]?.status || null,
       myAttendanceId: mineByEvent[e.id]?.id || null,
-      myCheckInCode: mineByEvent[e.id]?.checkInCode || null,
     }));
     res.json({ data });
   } catch (error) {
@@ -600,6 +648,12 @@ router.post('/events/:id/register', async (req: AuthRequest, res) => {
     const identity = memberIdentity(req);
     const event = await db('events').where({ id: req.params.id, tenantId }).first();
     if (!event) return res.status(404).json({ error: 'Event not found' });
+    if ((event.status || 'scheduled') === 'cancelled') {
+      return res.status(409).json({ error: 'This event has been cancelled.' });
+    }
+    if (event.startTime && new Date(event.startTime).getTime() < Date.now()) {
+      return res.status(409).json({ error: 'This event has already started. Registration is closed.' });
+    }
 
     const existing = await db('event_attendance')
       .where({ tenantId, eventId: event.id, memberId: identity })
@@ -654,50 +708,10 @@ router.post('/events/:id/cancel', async (req: AuthRequest, res) => {
   }
 });
 
-// Self check-in. Returns a short code the member can show to an usher.
-router.post('/events/:id/checkin', async (req: AuthRequest, res) => {
-  try {
-    const { tenantId, user } = ctx(req);
-    const identity = memberIdentity(req);
-    const event = await db('events').where({ id: req.params.id, tenantId }).first();
-    if (!event) return res.status(404).json({ error: 'Event not found' });
-
-    const att = await db('event_attendance')
-      .where({ tenantId, eventId: event.id, memberId: identity })
-      .whereIn('status', ['registered', 'checked_in'])
-      .first();
-    const checkInCode = String(Math.floor(1000 + Math.random() * 9000));
-
-    if (att) {
-      if (att.status === 'checked_in') {
-        return res.json({ success: true, checkInCode: att.checkInCode, alreadyCheckedIn: true });
-      }
-      await db('event_attendance').where({ id: att.id }).update({
-        status: 'checked_in',
-        checkInCode,
-        checkInAt: new Date(),
-        checkedInBy: user?.uid || null,
-      });
-      return res.json({ success: true, checkInCode });
-    }
-
-    const record = {
-      tenantId,
-      eventId: event.id,
-      memberId: identity,
-      status: 'checked_in',
-      checkInCode,
-      checkInAt: new Date(),
-      checkedInBy: user?.uid || null,
-      createdAt: new Date(),
-    };
-    const [insertedId] = await db('event_attendance').insert(record).returning('id');
-    const id = typeof insertedId === 'object' ? insertedId.id : insertedId;
-    res.status(201).json({ success: true, checkInCode, attendanceId: id });
-  } catch (error) {
-    console.error('Member self check-in error:', error);
-    res.status(500).json({ error: 'Failed to check in' });
-  }
+// Self check-in has been removed. Members may only register/RSVP; attendance
+// is recorded by a leader ticking names present on the event roll call.
+router.post('/events/:id/checkin', async (_req: AuthRequest, res) => {
+  res.status(410).json({ error: 'Self check-in is no longer available. Please register for the event; a leader will mark attendance at the service.' });
 });
 
 /* ------------------------------------------------------------------ */
@@ -844,109 +858,12 @@ router.put('/profile', async (req: AuthRequest, res) => {
 /* ------------------------------------------------------------------ */
 /* QR self check-in                                                    */
 /* ------------------------------------------------------------------ */
-
 /**
- * Record attendance by scanning the QR code displayed at the service.
- *
- * The member is identified from their own session, never from the QR code, so
- * scanning a code can only ever mark the person actually signed in. The event
- * lookup is scoped to the member's church, so a code leaked from another
- * congregation resolves to nothing.
+ * Self-service QR attendance scanning has been removed: members only
+ * register/RSVP, and leaders mark attendance from the event roll call.
  */
-router.post('/attendance/scan', async (req: AuthRequest, res) => {
-  try {
-    const { tenantId, user } = ctx(req);
-    const identity = memberIdentity(req);
-
-    const raw = req.body?.payload ?? req.body?.code ?? '';
-    const parsed = parseQrPayload(String(raw));
-    if (!parsed) {
-      return res.status(400).json({
-        error: 'That does not look like an attendance code. Please scan the code shown at your service.',
-      });
-    }
-
-    const event = await db('events').where({ id: parsed.eventId, tenantId }).first();
-    if (!event) return res.status(404).json({ error: 'That attendance code is not for one of your church events.' });
-
-    // A code is only good while the service is running. This is checked before
-    // the token so an early arrival is told "not started yet" rather than the
-    // misleading "that code is not valid".
-    const window = checkEventQrWindow(event);
-    if (!window.ok) {
-      const message =
-        window.reason === 'not_started'
-          ? `${event.title} has not started yet. Attendance opens at ${window.startsAt ? new Date(window.startsAt).toLocaleString() : 'the start time'}.`
-          : window.reason === 'ended'
-            ? `${event.title} has already ended, so attendance is closed.`
-            : 'Attendance is not open for this event.';
-      return res.status(409).json({ error: message, reason: window.reason });
-    }
-
-    const check = checkQrToken(event, parsed.token);
-    if (!check.ok) {
-      // 410 for an expired code: the request was well-formed, the code is simply
-      // no longer current, and the member should scan the refreshed one.
-      if (check.reason === 'expired') {
-        return res.status(410).json({
-          error: 'That code has expired. Please scan the current code on the screen.',
-          reason: 'expired',
-        });
-      }
-      return res.status(400).json({
-        error: 'That attendance code is not valid.',
-        reason: check.reason,
-      });
-    }
-
-    const now = new Date();
-    const existing = await db('event_attendance')
-      .where({ tenantId, eventId: event.id, memberId: identity })
-      .first();
-
-    if (existing) {
-      // Already counted present: report success rather than an error, so a
-      // second scan is reassuring instead of alarming.
-      if (existing.present && existing.method === 'qr') {
-        return res.json({
-          success: true,
-          alreadyRecorded: true,
-          eventTitle: event.title,
-          message: 'Your attendance was already recorded. Thank you!',
-        });
-      }
-      await db('event_attendance').where({ id: existing.id }).update({
-        present: true,
-        method: 'qr',
-        status: 'checked_in',
-        checkInAt: now,
-        checkedInBy: user?.uid || null,
-      });
-    } else {
-      await db('event_attendance').insert({
-        tenantId,
-        eventId: event.id,
-        memberId: identity,
-        present: true,
-        method: 'qr',
-        status: 'checked_in',
-        checkInAt: now,
-        checkedInBy: user?.uid || null,
-        createdAt: now,
-      });
-    }
-
-    res.json({
-      success: true,
-      alreadyRecorded: false,
-      eventId: event.id,
-      eventTitle: event.title,
-      message: `Attendance recorded for ${event.title}. Thank you!`,
-    });
-  } catch (error) {
-    console.error('POST /attendance/scan error:', error);
-    res.status(500).json({ error: 'Failed to record your attendance' });
-  }
+router.post('/attendance/scan', async (_req: AuthRequest, res) => {
+  res.status(410).json({ error: 'Self check-in by QR is no longer available. A leader will mark your attendance at the event.' });
 });
 
 /** The member's own recent attendance history. */

@@ -179,6 +179,8 @@ export const churchApi = {
   getEvents: async () => unwrap((await api.get('/church/events')).data),
   createEvent: async (data: any) => (await api.post('/church/events', data)).data,
   updateEvent: async (id: string, data: any) => (await api.put(`/church/events/${id}`, data)).data,
+  /** Cancel an upcoming event and notify registered members. */
+  cancelEvent: async (id: string) => (await api.post(`/church/events/${id}/cancel`, {})).data,
   deleteEvent: async (id: string) => (await api.delete(`/church/events/${id}`)).data,
   checkIn: async (id: string, data: any) => (await api.post(`/church/events/${id}/checkin`, data)).data,
   checkOut: async (id: string, data: any) => (await api.post(`/church/events/${id}/checkout`, data)).data,

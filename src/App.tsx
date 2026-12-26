@@ -49,6 +49,7 @@ const MemberPrayer = lazy(() => import('./pages/member/MemberPrayer'));
 const MemberSermons = lazy(() => import('./pages/member/MemberSermons'));
 const MemberDirectory = lazy(() => import('./pages/member/MemberDirectory'));
 const MemberAttendance = lazy(() => import('./pages/member/MemberAttendance'));
+const MemberTasks = lazy(() => import('./pages/member/MemberTasks'));
 const Churches = lazy(() => import('./pages/Churches'));
 const Subscriptions = lazy(() => import('./pages/Subscriptions'));
 const Users = lazy(() => import('./pages/Users'));
@@ -144,6 +145,7 @@ const App: React.FC = () => {
             <Route path="/church/visitors" element={<ChurchVisitorsPage />} />
             <Route path="/church/attendance" element={<ChurchAttendancePage />} />
             <Route path="/church/ministries" element={<ChurchMinistriesPage />} />
+            <Route path="/church/tasks" element={<MemberTasks />} />
             <Route path="/church/events" element={<ChurchEventsPage />} />
             <Route path="/church/finances" element={<ChurchFinancePage />} />
             <Route path="/church/communication" element={<ChurchCommunicationPage />} />
@@ -169,6 +171,7 @@ const App: React.FC = () => {
             <Route path="/pastor/counseling" element={<PastorCounseling />} />
             <Route path="/pastor/reports" element={<PastorReports />} />
             <Route path="/pastor/minutes" element={<MinutesPage />} />
+            <Route path="/pastor/tasks" element={<MemberTasks />} />
             <Route path="/pastor/communication" element={<PastorCommunication />} />
             <Route path="/pastor" element={<Navigate to="/pastor/dashboard" replace />} />
           </Route>
@@ -208,6 +211,7 @@ const App: React.FC = () => {
             <Route path="/member/sermons" element={<MemberSermons />} />
             <Route path="/member/directory" element={<MemberDirectory />} />
             <Route path="/member/attendance" element={<MemberAttendance />} />
+            <Route path="/member/tasks" element={<MemberTasks />} />
             <Route path="/member" element={<Navigate to="/member/dashboard" replace />} />
           </Route>
 

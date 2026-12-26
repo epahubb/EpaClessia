@@ -65,6 +65,8 @@ import financeReportsRouter from './src/routes/financeReports';
 import ministryLeaderRouter from './src/routes/ministryLeader';
 import superadminExtrasRouter from './src/routes/superadmin-extras';
 import biometricIngestRouter from './src/routes/biometricIngest';
+import notificationsRouter from './src/routes/notifications';
+import tasksRouter from './src/routes/tasks';
 import { isKnownDenomination, normalizeDenomination } from './src/lib/denominations';
 import { verifyWebhookSignature, verifiedPaymentMatches } from './src/services/paystack';
 import { getPlatformGateway } from './src/lib/platformSettings';
@@ -669,6 +671,10 @@ async function startServer() {
   app.use('/api/v1/pastor', authenticate, pastorRouter);
   app.use('/api/v1/group-leader', authenticate, groupLeaderRouter);
   app.use('/api/v1/ministry-leader', authenticate, ministryLeaderRouter);
+  // Cross-portal task workspace: assignees (including plain members) must be
+  // able to see and act on their own tasks, not only leaders' portals.
+  app.use('/api/v1/tasks', authenticate, tasksRouter);
+  app.use('/api/v1/notifications', authenticate, notificationsRouter);
 
   // Additional protected super-admin endpoints (subscriptions, transactions,
   // monthly revenue, login logs, role/permission matrix).

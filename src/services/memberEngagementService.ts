@@ -6,6 +6,13 @@ import api from './api';
  * built on the shared axios client (Bearer token + X-Tenant-ID headers).
  */
 
+export interface PrayerUpdate {
+  id: string;
+  body: string;
+  authorName?: string | null;
+  createdAt: string;
+}
+
 export interface PrayerRequest {
   id: string;
   requesterName: string;
@@ -14,6 +21,9 @@ export interface PrayerRequest {
   status: string;
   isPrivate?: boolean;
   createdAt: string;
+  updatedAt?: string | null;
+  answeredAt?: string | null;
+  updates?: PrayerUpdate[];
 }
 
 export interface PrayerFeed {
@@ -85,6 +95,24 @@ export const memberEngagementService = {
     anonymous?: boolean;
   }): Promise<PrayerRequest> => {
     const res = await api.post<PrayerRequest>('/member/prayers', payload);
+    return res.data;
+  },
+  editPrayer: async (
+    id: string,
+    payload: { request?: string; category?: string; isPrivate?: boolean; anonymous?: boolean },
+  ): Promise<PrayerRequest> => {
+    const res = await api.put<PrayerRequest>(`/member/prayers/${encodeURIComponent(id)}`, payload);
+    return res.data;
+  },
+  deletePrayer: async (id: string): Promise<void> => {
+    await api.delete(`/member/prayers/${encodeURIComponent(id)}`);
+  },
+  markPrayerAnswered: async (id: string): Promise<PrayerRequest> => {
+    const res = await api.patch<PrayerRequest>(`/member/prayers/${encodeURIComponent(id)}/status`, { status: 'answered' });
+    return res.data;
+  },
+  addPrayerUpdate: async (id: string, body: string): Promise<PrayerUpdate> => {
+    const res = await api.post<PrayerUpdate>(`/member/prayers/${encodeURIComponent(id)}/updates`, { body });
     return res.data;
   },
 

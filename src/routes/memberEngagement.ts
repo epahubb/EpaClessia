@@ -84,11 +84,36 @@ router.post('/groups/:id/leave', handle(async (req: any, res: any) => {
   return res.status(404).json({ error: 'No pending join request was found.' });
 }));
 router.get('/sermons', handle(async (req: any, res: any) => res.json({ data: await db('sermons').where({ tenantId: context(req).tenantId, published: true }).orderBy('date', 'desc').orderBy('createdAt', 'desc').limit(200) })));
-const publicPrayer = (p: any) => ({ id: p.id, requesterName: p.requesterName, request: p.request, category: p.category, status: p.status, isPrivate: p.isPrivate, createdAt: p.createdAt });
+const publicPrayer = (p: any) => ({ id: p.id, requesterName: p.requesterName, request: p.request, category: p.category, status: p.status, isPrivate: p.isPrivate, createdAt: p.createdAt, updatedAt: p.updatedAt || null, answeredAt: p.answeredAt || null });
+
+/** Attach member corrections/updates to a batch of prayer requests. */
+async function withPrayerUpdates(tenantId: string, rows: any[]) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const updates = await db('prayer_updates').where({ tenantId }).whereIn('prayerId', ids).orderBy('createdAt', 'asc').catch(() => [] as any[]);
+  const byPrayer = new Map<string, any[]>();
+  for (const u of updates as any[]) {
+    if (!byPrayer.has(u.prayerId)) byPrayer.set(u.prayerId, []);
+    byPrayer.get(u.prayerId)!.push({
+      id: u.id,
+      body: u.body,
+      authorName: u.authorName || null,
+      createdAt: u.createdAt,
+    });
+  }
+  return rows.map((p) => ({ ...publicPrayer(p), updates: byPrayer.get(p.id) || [] }));
+}
+
 router.get('/prayers', handle(async (req: any, res: any) => {
   const { tenantId, user } = context(req);
-  const [mine, wall] = await Promise.all([db('prayer_requests').where({ tenantId, createdBy: user.uid }).orderBy('createdAt', 'desc').limit(200), db('prayer_requests').where({ tenantId, isPrivate: false }).whereNot('status', 'closed').orderBy('createdAt', 'desc').limit(200)]);
-  res.json({ mine: mine.map(publicPrayer), wall: wall.map(publicPrayer) });
+  const [mine, wall] = await Promise.all([
+    db('prayer_requests').where({ tenantId, createdBy: user.uid }).orderBy('createdAt', 'desc').limit(200),
+    db('prayer_requests').where({ tenantId, isPrivate: false }).whereNot('status', 'closed').orderBy('createdAt', 'desc').limit(200),
+  ]);
+  res.json({
+    mine: await withPrayerUpdates(tenantId, mine as any[]),
+    wall: await withPrayerUpdates(tenantId, wall as any[]),
+  });
 }));
 router.post('/prayers', handle(async (req: any, res: any) => {
   const { tenantId, member, user } = context(req); const b = req.body || {};
@@ -96,7 +121,90 @@ router.post('/prayers', handle(async (req: any, res: any) => {
   if (b.isPrivate !== undefined && typeof b.isPrivate !== 'boolean' || b.anonymous !== undefined && typeof b.anonymous !== 'boolean') return res.status(400).json({ error: 'Choose valid privacy options.' });
   const category = ['general','healing','family','financial','thanksgiving','guidance'].includes(b.category) ? b.category : 'general';
   const row = { id: randomUUID(), tenantId, requesterName: b.anonymous ? 'Anonymous' : user.name, requesterMemberId: member?.id || null, request: b.request.trim(), category, isPrivate: Boolean(b.isPrivate), status: 'open', createdBy: user.uid, createdAt: new Date(), updatedAt: new Date() };
-  await db('prayer_requests').insert(row); res.status(201).json(publicPrayer(row));
+  await db('prayer_requests').insert(row); res.status(201).json({ ...publicPrayer(row), updates: [] });
+}));
+
+/** The member may change their request only while it is still Open. */
+router.put('/prayers/:id', handle(async (req: any, res: any) => {
+  const { tenantId, user } = context(req);
+  const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+  if (!existing) return res.status(404).json({ error: 'Prayer request not found.' });
+  if (String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'You can only edit your own prayer request.' });
+  if (existing.status !== 'open') {
+    return res.status(409).json({ error: 'This prayer request is locked because the pastor has already begun praying. Add an update instead so the original request stays intact.' });
+  }
+  const b = req.body || {};
+  const updates: any = { updatedAt: new Date() };
+  if ('request' in b) {
+    if (typeof b.request !== 'string' || !b.request.trim() || b.request.length > 4000) {
+      return res.status(400).json({ error: 'Enter a prayer request of at most 4,000 characters.' });
+    }
+    updates.request = b.request.trim();
+  }
+  if ('category' in b) updates.category = ['general','healing','family','financial','thanksgiving','guidance'].includes(b.category) ? b.category : 'general';
+  if ('isPrivate' in b) {
+    if (typeof b.isPrivate !== 'boolean') return res.status(400).json({ error: 'Choose a valid privacy option.' });
+    updates.isPrivate = b.isPrivate;
+  }
+  if ('anonymous' in b) {
+    if (typeof b.anonymous !== 'boolean') return res.status(400).json({ error: 'Choose a valid anonymity option.' });
+    updates.requesterName = b.anonymous ? 'Anonymous' : user.name;
+  }
+  if (Object.keys(updates).length === 1) return res.status(400).json({ error: 'No prayer request changes were supplied.' });
+  await db('prayer_requests').where({ id: existing.id, tenantId }).update(updates);
+  const fresh = await db('prayer_requests').where({ id: existing.id, tenantId }).first();
+  res.json((await withPrayerUpdates(tenantId, [fresh]))[0]);
+}));
+
+router.delete('/prayers/:id', handle(async (req: any, res: any) => {
+  const { tenantId, user } = context(req);
+  const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+  if (!existing) return res.status(404).json({ error: 'Prayer request not found.' });
+  if (String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'You can only delete your own prayer request.' });
+  if (existing.status !== 'open') {
+    return res.status(409).json({ error: 'This prayer request is locked after the pastor began praying. Add an update instead of deleting it.' });
+  }
+  await db('prayer_updates').where({ tenantId, prayerId: existing.id }).del().catch(() => undefined);
+  await db('prayer_requests').where({ id: existing.id, tenantId }).del();
+  res.json({ success: true, message: 'Prayer request deleted.' });
+}));
+
+/** A member can mark their own request Answered; only they know when God answered. */
+router.patch('/prayers/:id/status', handle(async (req: any, res: any) => {
+  const { tenantId, user } = context(req);
+  const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+  if (!existing) return res.status(404).json({ error: 'Prayer request not found.' });
+  if (String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'Only the member who submitted this request can mark it answered.' });
+  if (req.body?.status !== 'answered') return res.status(400).json({ error: 'Members can mark their prayer request as Answered.' });
+  if (existing.status === 'closed') return res.status(409).json({ error: 'This request has been closed by the pastoral team.' });
+  if (existing.status !== 'answered') {
+    await db('prayer_requests').where({ id: existing.id, tenantId }).update({ status: 'answered', answeredAt: new Date(), updatedAt: new Date() });
+  }
+  const fresh = await db('prayer_requests').where({ id: existing.id, tenantId }).first();
+  res.json((await withPrayerUpdates(tenantId, [fresh]))[0]);
+}));
+
+/** Updates stay attached to the same request and are allowed in any status. */
+router.post('/prayers/:id/updates', handle(async (req: any, res: any) => {
+  const { tenantId, user } = context(req);
+  const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+  if (!existing) return res.status(404).json({ error: 'Prayer request not found.' });
+  if (String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'You can only add updates to your own prayer request.' });
+  const body = String(req.body?.body ?? req.body?.update ?? req.body?.text ?? '').trim();
+  if (!body) return res.status(400).json({ error: 'Write an update first.' });
+  if (body.length > 2000) return res.status(400).json({ error: 'An update cannot exceed 2,000 characters.' });
+  const row = {
+    id: randomUUID(),
+    tenantId,
+    prayerId: existing.id,
+    authorId: user.uid,
+    authorName: user.name || 'Member',
+    body,
+    createdAt: new Date(),
+  };
+  await db('prayer_updates').insert(row);
+  await db('prayer_requests').where({ id: existing.id, tenantId }).update({ updatedAt: new Date() });
+  res.status(201).json({ id: row.id, body: row.body, authorName: row.authorName, createdAt: row.createdAt });
 }));
 const preferences = (m: any) => ({ hasProfile: Boolean(m), directoryOptIn: Boolean(m?.directoryOptIn), directoryShowPhone: Boolean(m?.directoryShowPhone), directoryShowEmail: Boolean(m?.directoryShowEmail) });
 router.get('/directory/preferences', handle(async (req: any, res: any) => res.json(preferences(context(req).member))));

@@ -1,6 +1,7 @@
 import { financeTotals } from '../lib/financeReports';
 import { ministryRoster, ministryCounts, ministryMemberNames, ministryMemberPreviews } from '../lib/ministryRoster';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
+import { sendPushToUsers } from '../lib/push';
 import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import { churchAccess } from '../middleware/churchAccess';
 import { randomUUID } from 'node:crypto';
@@ -4273,25 +4274,102 @@ router.post('/families', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER'
 /* ------------------------------------------------------------------ */
 /* Events + attendance / check-in                                     */
 /* ------------------------------------------------------------------ */
+const EVENT_PRIVILEGED_ROLES = new Set(['SUPER_ADMIN', 'CHURCH_ADMIN', 'PASTOR']);
+const eventActorRole = (req: AuthRequest): string => String((req as any).dbUser?.role || req.user?.role || '');
+const eventActorUid = (req: AuthRequest): string => String((req as any).dbUser?.uid || req.user?.uid || '');
+const eventIsPrivileged = (req: AuthRequest): boolean => EVENT_PRIVILEGED_ROLES.has(eventActorRole(req));
+
+/** Accounts of members registered for an event, used for cancellation push. */
+async function eventRegisteredUserIds(tenantId: string, eventId: string): Promise<string[]> {
+  try {
+    const rows = await db('event_attendance')
+      .where({ tenantId, eventId })
+      .whereIn('status', ['registered', 'checked_in', 'checked_out'])
+      .select('memberId');
+    const memberIds = new Set<string>();
+    const directUids = new Set<string>();
+    for (const row of rows as any[]) {
+      const id = String(row.memberId || '');
+      if (!id) continue;
+      if (id.startsWith('u_')) directUids.add(id.slice(2));
+      else memberIds.add(id);
+    }
+    const users = await db('users')
+      .where({ tenantId })
+      .where(function () { this.whereNull('status').orWhere('status', 'active'); })
+      .select('uid', 'memberId', 'email');
+    const members = memberIds.size
+      ? await db('members').where({ tenantId }).whereIn('id', [...memberIds]).select('id', 'portalUserUid', 'email')
+      : [];
+    const uids = new Set<string>(directUids);
+    for (const m of members as any[]) {
+      const match = (users as any[]).find(
+        (u) =>
+          (m.portalUserUid && String(u.uid) === String(m.portalUserUid)) ||
+          String(u.memberId || '') === String(m.id) ||
+          (m.email && u.email && String(u.email).toLowerCase() === String(m.email).toLowerCase()),
+      );
+      if (match) uids.add(String(match.uid));
+    }
+    return [...uids];
+  } catch {
+    return [];
+  }
+}
+
 router.get('/events', async (req: AuthRequest, res) => {
   try {
+    const tenantId = tid(req);
     const { upcoming } = req.query;
-    let query = db('events').where({ tenantId: tid(req) });
+    let query = db('events').where({ tenantId });
     if (upcoming === 'true') query = query.where('startTime', '>=', new Date());
-    const events = await query.orderBy('startTime', 'asc');
-    res.json({ data: events });
+    const events = (await query.orderBy('startTime', 'asc')) as any[];
+    const ids = events.map((e) => e.id);
+    const counts = new Map<string, number>();
+    if (ids.length) {
+      const countRows = await db('event_attendance')
+        .where({ tenantId })
+        .whereIn('eventId', ids)
+        .whereIn('status', ['registered', 'checked_in', 'checked_out'])
+        .groupBy('eventId')
+        .select('eventId')
+        .count('id as count');
+      for (const r of countRows as any[]) counts.set(String(r.eventId), Number(r.count) || 0);
+    }
+    const ministries = await db('ministries').where({ tenantId }).select('id', 'name');
+    const groups = await db('church_groups').where({ tenantId }).select('id', 'name');
+    const ministryMap = new Map<string, string>((ministries as any[]).map((m) => [String(m.id), m.name]));
+    const groupMap = new Map<string, string>((groups as any[]).map((g) => [String(g.id), g.name]));
+    const uid = eventActorUid(req);
+    const privileged = eventIsPrivileged(req);
+    const now = Date.now();
+
+    res.json({
+      data: events.map((ev) => {
+        const isPast = ev.startTime ? new Date(ev.startTime).getTime() < now : false;
+        const status = ev.status || 'scheduled';
+        return {
+          ...ev,
+          status,
+          registeredCount: counts.get(String(ev.id)) || 0,
+          ministryName: ev.ministryId ? ministryMap.get(String(ev.ministryId)) || null : null,
+          groupName: ev.groupId ? groupMap.get(String(ev.groupId)) || null : null,
+          isPast,
+          locked: isPast || status === 'cancelled',
+          canManage: privileged || String(ev.createdBy || '') === uid,
+        };
+      }),
+    });
   } catch (error) {
+    console.error('GET /events error:', error);
     res.status(500).json({ error: 'Failed to fetch events' });
   }
 });
 
 router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'SECRETARY'), async (req: AuthRequest, res) => {
   try {
+    const tenantId = tid(req);
     const { description, location, startTime, endTime, category } = req.body;
-    // Accept `name` as an alias for `title`. The church Events form posted `name`
-    // for a long time and every create was rejected here with a 400 that the UI
-    // reported as a generic "Failed to create event." The UI now sends `title`,
-    // but accepting both means no other caller can fall into the same trap.
     const title = req.body?.title || req.body?.name;
     if (!title || !String(title).trim() || !startTime) {
       return res.status(400).json({
@@ -4309,26 +4387,43 @@ router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
     if (end && end.getTime() < start.getTime()) {
       return res.status(400).json({ error: 'The end time cannot be before the start time.' });
     }
-    if (req.body.ministryId && !await db('ministries').where({ id: req.body.ministryId, tenantId: tid(req) }).first()) return res.status(400).json({ error: 'Choose a ministry from this church.' });
+    const ministryId = req.body.ministryId ? String(req.body.ministryId) : null;
+    const groupId = req.body.groupId ? String(req.body.groupId) : null;
+    let ministry: any = null;
+    if (ministryId) {
+      ministry = await db('ministries').where({ id: ministryId, tenantId }).first();
+      if (!ministry) return res.status(400).json({ error: 'Choose a ministry from this church.' });
+    }
+    if (groupId && !await db('church_groups').where({ id: groupId, tenantId }).first()) {
+      return res.status(400).json({ error: 'Choose a group from this church.' });
+    }
+    if (ministryId && groupId) return res.status(400).json({ error: 'An event belongs to either a ministry/department or a group, not both.' });
+    const role = eventActorRole(req);
+    if (role === 'MINISTRY_LEADER') {
+      if (!ministry || String(ministry.leaderId || '') !== eventActorUid(req)) {
+        return res.status(403).json({ error: 'You can only create events for a ministry or department you lead.' });
+      }
+    }
+
     const event = {
-      ...(req.body.ministryId ? { ministryId: req.body.ministryId } : {}),
       id: genId('event'),
-      tenantId: tid(req),
+      tenantId,
       title: String(title).trim(),
       description: description || null,
       location: location || null,
       startTime: start,
       endTime: end,
       category: category || 'service',
-      createdBy: req.user?.uid || null,
+      ministryId,
+      groupId,
+      status: 'scheduled',
+      createdBy: eventActorUid(req) || req.user?.uid || null,
       createdAt: new Date(),
     };
     await db('events').insert(event);
     await logActivity(req, 'create', 'events', event.id);
     res.status(201).json(event);
   } catch (error) {
-    // This catch was silent, which is why the failure never appeared in the
-    // deploy logs and had to be diagnosed by reading both sides of the call.
     console.error('POST /events error:', error);
     res.status(500).json({ error: 'Failed to create event' });
   }
@@ -4339,6 +4434,16 @@ router.put('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER
     const tenantId = tid(req);
     const existing = await db('events').where({ id: req.params.id, tenantId }).first();
     if (!existing) return res.status(404).json({ error: 'Event not found' });
+    if (existing.startTime && new Date(existing.startTime).getTime() < Date.now()) {
+      return res.status(423).json({ error: 'Past events are locked and cannot be edited, so attendance history stays accurate.' });
+    }
+    if ((existing.status || 'scheduled') === 'cancelled') {
+      return res.status(423).json({ error: 'This event was cancelled and is locked.' });
+    }
+    const privileged = eventIsPrivileged(req);
+    if (!privileged && String(existing.createdBy || '') !== eventActorUid(req)) {
+      return res.status(403).json({ error: 'Only the event creator, a pastor or a church admin can edit this event.' });
+    }
     const body = req.body || {};
     const updates: any = {};
 
@@ -4353,14 +4458,36 @@ router.put('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER
     if ('category' in body) updates.category = String(body.category || 'service');
     if ('ministryId' in body) {
       const ministryId = body.ministryId ? String(body.ministryId) : null;
-      if (ministryId && !await db('ministries').where({ id: ministryId, tenantId }).first()) {
-        return res.status(400).json({ error: 'Choose a ministry from this church.' });
+      let ministry: any = null;
+      if (ministryId) {
+        ministry = await db('ministries').where({ id: ministryId, tenantId }).first();
+        if (!ministry) return res.status(400).json({ error: 'Choose a ministry from this church.' });
+      }
+      if (eventActorRole(req) === 'MINISTRY_LEADER') {
+        if (!ministry || String(ministry.leaderId || '') !== eventActorUid(req)) {
+          return res.status(403).json({ error: 'You can only manage events for a ministry or department you lead.' });
+        }
       }
       updates.ministryId = ministryId;
+      if (ministryId) updates.groupId = null;
+    }
+    if ('groupId' in body) {
+      const groupId = body.groupId ? String(body.groupId) : null;
+      if (groupId && !await db('church_groups').where({ id: groupId, tenantId }).first()) {
+        return res.status(400).json({ error: 'Choose a group from this church.' });
+      }
+      if (eventActorRole(req) === 'MINISTRY_LEADER') {
+        return res.status(403).json({ error: 'Only a church admin, pastor or event creator can move an event to a group.' });
+      }
+      updates.groupId = groupId;
+      if (groupId) updates.ministryId = null;
     }
     if ('startTime' in body) {
       const start = body.startTime ? new Date(body.startTime) : null;
       if (!start || Number.isNaN(start.getTime())) return res.status(400).json({ error: 'That start time is not a valid date and time.' });
+      if (start.getTime() < Date.now()) {
+        return res.status(400).json({ error: 'An upcoming event must start in the future.' });
+      }
       updates.startTime = start;
     }
     if ('endTime' in body) {
@@ -4386,8 +4513,63 @@ router.put('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER
   }
 });
 
+/**
+ * Cancel an upcoming event. The record stays for history (and as Cancelled in
+ * members' events), while everyone holding a registration is notified by push.
+ */
+router.post('/events/:id/cancel', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'SECRETARY'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req);
+    const existing = await db('events').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Event not found' });
+    if (existing.startTime && new Date(existing.startTime).getTime() < Date.now()) {
+      return res.status(423).json({ error: 'Past events are locked and cannot be cancelled.' });
+    }
+    if (!eventIsPrivileged(req) && String(existing.createdBy || '') !== eventActorUid(req)) {
+      return res.status(403).json({ error: 'Only the event creator, a pastor or a church admin can cancel this event.' });
+    }
+    if ((existing.status || 'scheduled') === 'cancelled') {
+      return res.json({ success: true, message: 'This event is already cancelled.' });
+    }
+
+    const userIds = await eventRegisteredUserIds(tenantId, existing.id);
+    await db('events').where({ id: existing.id, tenantId }).update({
+      status: 'cancelled',
+      cancelledAt: new Date(),
+      cancelledBy: eventActorUid(req) || null,
+    });
+    await db('event_attendance')
+      .where({ tenantId, eventId: existing.id, status: 'registered' })
+      .update({ status: 'cancelled' });
+
+    if (userIds.length) {
+      const when = existing.startTime ? new Date(existing.startTime).toLocaleString() : 'Soon';
+      void sendPushToUsers(
+        userIds,
+        {
+          title: `Event cancelled: ${existing.title}`,
+          body: `${when}${existing.location ? ` · ${existing.location}` : ''} has been cancelled.`,
+          url: '/member/events',
+          tag: `event-${existing.id}`,
+        },
+        tenantId,
+      ).catch(() => undefined);
+    }
+    await logActivity(req, 'cancel', 'events', existing.id, `notified ${userIds.length}`);
+    res.json({ success: true, message: 'Event cancelled. Registered members were notified.', notified: userIds.length });
+  } catch (error) {
+    console.error('POST /events/:id/cancel error:', error);
+    res.status(500).json({ error: 'Failed to cancel event' });
+  }
+});
+
 router.delete('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: AuthRequest, res) => {
   try {
+    const existing = await db('events').where({ id: req.params.id, tenantId: tid(req) }).first();
+    if (!existing) return res.status(404).json({ error: 'Event not found' });
+    if (existing.startTime && new Date(existing.startTime).getTime() < Date.now()) {
+      return res.status(423).json({ error: 'Past events are locked and cannot be deleted.' });
+    }
     const deleted = await db('events')
       .where({ id: req.params.id, tenantId: tid(req) })
       .delete();
@@ -6553,16 +6735,32 @@ router.post('/sms/purchase', requireRole('CHURCH_ADMIN', 'PASTOR'), async (req: 
 const ATTENDANCE_ROLES = ['CHURCH_ADMIN', 'PASTOR', 'SECRETARY', 'MINISTRY_LEADER'];
 
 /** Members who should appear on a roll call. */
-function rollCallMembersQuery(tenantId: string, supportedSoftDelete: boolean) {
-  const query = db('members')
-    .where({ tenantId })
+function rollCallMembersQuery(tenantId: string, supportedSoftDelete: boolean, event?: any) {
+  const query = db('members as m')
+    .where({ 'm.tenantId': tenantId })
     // People who died or transferred out should not be listed week after week.
     .where((qb: any) =>
-      qb.whereNull('membershipStatus').orWhereNotIn('membershipStatus', ['deceased', 'transferred']),
-    )
-    .select('id', 'firstName', 'lastName', 'membershipId', 'groupName')
-    .orderBy(['firstName', 'lastName']);
-  return excludeDeletedMembers(query, supportedSoftDelete);
+      qb.whereNull('m.membershipStatus').orWhereNotIn('m.membershipStatus', ['deceased', 'transferred']),
+    );
+  // A ministry/department or group gathering lists only the people in that
+  // unit. A church-wide service (no ministryId/groupId) lists everyone.
+  if (event?.groupId) {
+    query.where('m.groupId', String(event.groupId));
+  } else if (event?.ministryId) {
+    query.where(function () {
+      this.where('m.ministryId', String(event.ministryId)).orWhereExists(
+        (db('ministry_members as mm') as any)
+          .select(db.raw('1'))
+          .where('mm.tenantId', tenantId)
+          .where('mm.ministryId', String(event.ministryId))
+          .whereColumn('mm.memberId', 'm.id'),
+      );
+    });
+  }
+  query
+    .select('m.id', 'm.firstName', 'm.lastName', 'm.membershipId', 'm.groupName')
+    .orderBy(['m.firstName', 'm.lastName']);
+  return excludeDeletedMembers(query, supportedSoftDelete, 'm.');
 }
 
 /**
@@ -6698,8 +6896,8 @@ router.get('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req:
     const event = await db('events').where({ id: req.params.id, tenantId }).first();
     if (!event) return res.status(404).json({ error: 'Event not found' });
 
-    const photoFlag = await memberHasPhotoSelect(db);
-    const memberQuery = rollCallMembersQuery(tenantId, await memberSupportsSoftDelete(db));
+    const photoFlag = await memberHasPhotoSelect(db, 'm.');
+    const memberQuery = rollCallMembersQuery(tenantId, await memberSupportsSoftDelete(db), event);
     if (photoFlag) memberQuery.select(photoFlag.expression);
 
     const [members, rows] = await Promise.all([
@@ -6808,7 +7006,7 @@ router.post('/events/:id/rollcall', requireRole(...ATTENDANCE_ROLES), async (req
     });
 
     const [members, rows] = await Promise.all([
-      rollCallMembersQuery(tenantId, softDelete),
+      rollCallMembersQuery(tenantId, softDelete, event),
       db('event_attendance').where({ tenantId, eventId: event.id }),
     ]);
     const merged = buildRollCall(members as any[], rows as any[]);
