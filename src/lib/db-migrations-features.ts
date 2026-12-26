@@ -766,6 +766,8 @@ export async function applyFeatureMigrations(db: Knex): Promise<void> {
   /* ---------------------------------------------------------------- */
   /* Prayer request updates (member corrections after prayer begins)    */
   /* ---------------------------------------------------------------- */
+  // Timestamp when the member marked their own request Answered.
+  await addColumn(db, 'prayer_requests', 'answeredAt', (t) => t.timestamp('answeredAt'));
   if (!(await db.schema.hasTable('prayer_updates'))) {
     await db.schema.createTable('prayer_updates', (t) => {
       t.string('id').primary();
