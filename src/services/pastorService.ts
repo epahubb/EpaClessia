@@ -40,6 +40,11 @@ export const pastorService = {
     return response.data;
   },
 
+  deletePrayerRequest: async (id: string) => {
+    const response = await api.delete(`/pastor/prayers/${encodeURIComponent(id)}`);
+    return response.data;
+  },
+
   // Visitations
   getVisitations: async (params?: any) => {
     const response = await api.get('/pastor/visitations', { params });

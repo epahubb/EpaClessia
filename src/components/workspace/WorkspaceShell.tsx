@@ -16,7 +16,7 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
     links?: WorkspaceLink[];
     banner?: React.ReactNode;
 }) {
-    const definition = portalDefinitions[portal], links = customLinks || definition.links, theme = useTheme(), mobile = useMediaQuery(theme.breakpoints.down('lg')), location = useLocation(), navigate = useNavigate();
+    const definition = portalDefinitions[portal], links = customLinks || definition.links, theme = useTheme(), mobile = useMediaQuery(theme.breakpoints.down('lg')), compact = useMediaQuery('(max-width:899px)'), location = useLocation(), navigate = useNavigate();
     const { user, logout, currentContext } = useAuth(), { mode, toggleColorMode } = useColorMode(), { branding } = useBranding();
     const [open, setOpen] = useState(false), [command, setCommand] = useState(false), [help, setHelp] = useState(false), [query, setQuery] = useState(''), [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const identity = useQuery({ queryKey: ['workspace-identity', user?.tenantId], queryFn: async () => (await api.get('/workspace/identity')).data, enabled: portal !== 'super-admin' && Boolean(user?.tenantId), staleTime: 60000 });
@@ -29,6 +29,45 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
         setCommand(v => !v);
     } }; window.addEventListener('keydown', keys); return () => window.removeEventListener('keydown', keys); }, []);
     useEffect(() => { document.title = `${selected?.label || definition.title} · ${churchName}`; }, [selected?.label, definition.title, churchName]);
+    // On narrow screens, label each table cell with its column heading so the
+    // stylesheet can render every table row as a complete record card.
+    useEffect(() => {
+        if (!compact) return;
+        let scheduled = false;
+        const labelTables = () => {
+            const tables = document.querySelectorAll('table');
+            tables.forEach(table => {
+                if (table.closest('#finance-print-document')) return;
+                const headerCells = Array.from(table.querySelectorAll('thead th'));
+                if (!headerCells.length) return;
+                const headers = headerCells.map(cell => (cell.textContent || '').trim());
+                table.classList.add('mobile-card-table');
+                table.querySelectorAll('tbody tr').forEach(row => {
+                    const cells = Array.from(row.children).filter(el => el.tagName === 'TD') as HTMLTableCellElement[];
+                    if (cells.length === 1 && cells[0].colSpan > 1) {
+                        row.classList.add('mobile-card-empty');
+                        cells.forEach(cell => cell.removeAttribute('data-label'));
+                        return;
+                    }
+                    row.classList.remove('mobile-card-empty');
+                    cells.forEach((cell, index) => {
+                        const label = headers[index] || '';
+                        if (label) cell.setAttribute('data-label', label);
+                        else cell.removeAttribute('data-label');
+                    });
+                });
+            });
+        };
+        const scheduleLabel = () => {
+            if (scheduled) return;
+            scheduled = true;
+            requestAnimationFrame(() => { scheduled = false; labelTables(); });
+        };
+        scheduleLabel();
+        const observer = new MutationObserver(scheduleLabel);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        return () => observer.disconnect();
+    }, [compact]);
     const nav = (l: WorkspaceLink) => { const Icon = icons[l.icon] || FileText; return <ListItemButton aria-current={selected?.path === l.path ? 'page' : undefined} key={l.path} selected={selected?.path === l.path} onClick={() => go(l.path)} sx={{ borderRadius: 2, minHeight: 42, mb: .4, px: 1.5, color: '#b4c3d0', '&.Mui-selected': { bgcolor: '#203c41', color: definition.accent }, '&.Mui-selected:hover': { bgcolor: '#28474c' }, '&:hover': { bgcolor: '#1a303d' }, '&:focus-visible': { outline: '2px solid #a4f3cb', outlineOffset: 1 } }}><ListItemIcon sx={{ color: 'inherit', minWidth: 32 }}><Icon size={18}/></ListItemIcon><ListItemText primary={l.label} primaryTypographyProps={{ fontSize: 13, fontWeight: selected?.path === l.path ? 750 : 500 }}/></ListItemButton>; };
     const sidebar = <Box component="nav" aria-label={`${definition.title} navigation`} sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#0e202c', color: '#fff', p: 2 }}><Stack direction="row" gap={1.2} alignItems="center" sx={{ p: 1, mb: 2 }}><Box sx={{ p: 1, bgcolor: definition.accent, color: '#153741', display: 'flex', borderRadius: 2 }}><Building2 size={23}/></Box><Box sx={{ minWidth: 0 }}><Typography fontWeight={800} fontSize={15} noWrap>{branding.platformName || 'Ecclesia'}</Typography><Typography fontSize={10} color="#9cb1c1" sx={{ textTransform: 'uppercase', letterSpacing: .7 }}>{definition.title}</Typography></Box>{mobile && <IconButton aria-label="Close navigation" onClick={() => setOpen(false)} sx={{ color: '#fff', ml: 'auto' }}><X size={18}/></IconButton>}</Stack>
  <Button color="inherit" onClick={() => setCommand(true)} startIcon={<Search size={16}/>} endIcon={<span style={{fontSize:10}}>⌘ / Ctrl K</span>} sx={{ color: '#d1dfe8', border: '1px solid #2c424f', justifyContent: 'space-between', mb: 2, fontSize: 11 }}>Find a page</Button>
@@ -37,11 +76,40 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
     return <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: mode === 'light' ? '#f3f6f8' : 'background.default' }}>
  <Box component="a" href="#workspace-main" sx={{ position: 'fixed', top: -100, left: 16, zIndex: 2000, bgcolor: 'background.paper', p: 1, '&:focus': { top: 8 } }}>Skip to content</Box>
  <Drawer variant={mobile ? 'temporary' : 'permanent'} open={!mobile || open} onClose={() => setOpen(false)} sx={{ width: mobile ? 0 : 252, flexShrink: 0, '& .MuiDrawer-paper': { width: 252, border: 0, borderRadius: 0 } }}>{sidebar}</Drawer>
- <Box sx={{ flex: 1, minWidth: 0 }}>{banner}<AppBar position="sticky" elevation={0} sx={{ bgcolor: 'background.paper', color: 'text.primary', borderRadius: 0, borderBottom: '1px solid', borderColor: 'divider' }}><Toolbar sx={{ gap: { xs: 1, md: 1.5 }, minHeight: '76px!important', px: { xs: 2, md: 3 } }}>
+ <Box sx={{ flex: 1, minWidth: 0 }}>{banner}<AppBar position="sticky" elevation={0} sx={{ bgcolor: 'background.paper', color: 'text.primary', borderRadius: 0, borderBottom: '1px solid', borderColor: 'divider' }}><Toolbar sx={{ gap: { xs: 0.5, sm: 1, md: 1.5 }, minHeight: '76px!important', px: { xs: 1.5, md: 3 } }}>
  {mobile && <IconButton aria-label="Open workspace navigation" onClick={() => setOpen(true)}><MenuIcon size={22}/></IconButton>}
- <Avatar variant="rounded" src={(portal === 'super-admin' ? branding.logoUrl : identity.data?.logo) || undefined} alt={`${churchName} logo`} sx={{ width: 34, height: 34, bgcolor: '#245b47', color: '#fff' }}>{churchName[0]}</Avatar><Box sx={{ minWidth: 0, mr: 'auto' }}><Typography noWrap fontWeight={750} fontSize={14} sx={{ maxWidth: { xs: 125, sm: 350 } }}>{churchName}</Typography><Typography fontSize={11} color="text.secondary">{definition.title}</Typography></Box>
- {portals.length > 1 && <><Button aria-label="Switch workspace" onClick={e => setAnchor(e.currentTarget)} endIcon={<ChevronDown size={14}/>} sx={{ fontSize: 12, minWidth: { xs: 28, md: 64 }, px: { xs: 0, md: 1 }, '& .MuiButton-endIcon': { ml: { xs: 0, md: 1 } } }}><Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}>Workspaces</Box></Button><Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>{portals.map(key => <MenuItem key={key} selected={portal === key} onClick={() => go(portalDefinitions[key].links[0].path)}>{portalDefinitions[key].title}</MenuItem>)}</Menu></>}
- <Tooltip title="Find a page (Ctrl / Command K)"><IconButton aria-label="Find a workspace page" onClick={() => setCommand(true)}><Search size={19}/></IconButton></Tooltip><Tooltip title="Toggle light / dark mode"><IconButton aria-label="Toggle color mode" onClick={toggleColorMode}>{mode === 'light' ? <Moon size={19}/> : <Sun size={19}/>}</IconButton></Tooltip><ChangePasswordButton/>{portal !== 'super-admin' && <PushNotificationButton/>}<Divider orientation="vertical" flexItem sx={{ my: 2, display: { xs: 'none', sm: 'block' } }}/><Tooltip title={user?.name || 'Signed in'}><Avatar sx={{ display: { xs: 'none', sm: 'flex' }, width: 32, height: 32, fontSize: 13, bgcolor: '#245b47', color: '#fff' }}>{user?.name?.[0] || 'U'}</Avatar></Tooltip><Tooltip title="Sign out"><IconButton aria-label="Sign out" onClick={() => { logout(); navigate('/login'); }}><LogOut size={19}/></IconButton></Tooltip>
+ <Avatar variant="rounded" src={(portal === 'super-admin' ? branding.logoUrl : identity.data?.logo) || undefined} alt={`${churchName} logo`} sx={{ width: 34, height: 34, flexShrink: 0, bgcolor: '#245b47', color: '#fff' }}>{churchName[0]}</Avatar>
+ <Box sx={{ minWidth: 0, flex: '1 1 0px', mr: 0.5 }}>
+   <Typography noWrap fontWeight={750} fontSize={14} sx={{ maxWidth: '100%' }}>{churchName}</Typography>
+   <Typography noWrap fontSize={11} color="text.secondary">{definition.title}</Typography>
+ </Box>
+ <Tooltip title="Find a page (Ctrl / Command K)">
+   <IconButton aria-label="Find a workspace page" onClick={() => setCommand(true)} sx={{ flexShrink: 0 }}><Search size={19}/></IconButton>
+ </Tooltip>
+ {portals.length > 1 && (
+   <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+     <Button aria-label="Switch workspace" onClick={e => setAnchor(e.currentTarget)} endIcon={<ChevronDown size={14}/>} sx={{ fontSize: 12, minWidth: { xs: 28, md: 64 }, px: { xs: 0.25, md: 1 }, flexShrink: 0, whiteSpace: 'nowrap', '& .MuiButton-endIcon': { ml: { xs: 0, md: 1 } } }}>
+       <Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}>Workspaces</Box>
+     </Button>
+     <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
+       {portals.map(key => <MenuItem key={key} selected={portal === key} onClick={() => go(portalDefinitions[key].links[0].path)}>{portalDefinitions[key].title}</MenuItem>)}
+     </Menu>
+   </Box>
+ )}
+ <Stack direction="row" spacing={0.25} alignItems="center" sx={{ flexShrink: 0 }}>
+   <Tooltip title="Toggle light / dark mode">
+     <IconButton aria-label="Toggle color mode" onClick={toggleColorMode} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>{mode === 'light' ? <Moon size={19}/> : <Sun size={19}/>}</IconButton>
+   </Tooltip>
+   <Box sx={{ display: { xs: 'none', sm: 'inline-flex' } }}><ChangePasswordButton/></Box>
+   {portal !== 'super-admin' && <PushNotificationButton/>}
+   <Divider orientation="vertical" flexItem sx={{ my: 2, display: { xs: 'none', sm: 'block' } }}/>
+   <Tooltip title={user?.name || 'Signed in'}>
+     <Avatar sx={{ display: { xs: 'none', sm: 'flex' }, width: 32, height: 32, fontSize: 13, bgcolor: '#245b47', color: '#fff' }}>{user?.name?.[0] || 'U'}</Avatar>
+   </Tooltip>
+   <Tooltip title="Sign out">
+     <IconButton aria-label="Sign out" onClick={() => { logout(); navigate('/login'); }}><LogOut size={19}/></IconButton>
+   </Tooltip>
+ </Stack>
  </Toolbar></AppBar>
  <Box component="main" id="workspace-main" tabIndex={-1} sx={{ p: { xs: 2, md: 3.5 }, maxWidth: 1600, mx: 'auto', outline: 'none', '& .MuiCard-root': { borderRadius: 3 }, '& .MuiPaper-root': { borderRadius: 3 }, '& .MuiTableContainer-root': { borderRadius: 3 }, '& .MuiButton-root': { textTransform: 'none', borderRadius: 2 }, '& .MuiTab-root': { textTransform: 'none' }, '& .MuiTableCell-head': { fontSize: 11, letterSpacing: .4 } }}>
  <Stack direction="row" gap={1} alignItems="center" sx={{ mb: 2.5 }}><Typography variant="caption" color="text.secondary">{definition.title}</Typography><Typography variant="caption" color="text.secondary">/</Typography><Typography variant="caption" fontWeight={700}>{selected?.label || 'Workspace'}</Typography>{identity.isError && <Chip size="small" label="Branding unavailable" variant="outlined" onClick={() => identity.refetch()}/>}</Stack><Outlet /></Box>

@@ -55,7 +55,7 @@ test('portal integration: ministries, member features, and assigned group tools 
     await sql.schema.createTable('prayer_requests', x=>{x.string('id').primary();for(const f of ['tenantId','requesterName','requesterMemberId','request','category','status','createdBy'])x.string(f);x.boolean('isPrivate');x.timestamp('createdAt');x.timestamp('updatedAt');});
     await sql.schema.createTable('events', x=>{x.string('id').primary();for(const f of ['tenantId','ministryId','title','location'])x.string(f);x.timestamp('startTime');x.timestamp('endTime');});
     await sql.schema.createTable('event_attendance', x=>{x.increments('id');for(const f of ['tenantId','memberId','eventId','status','method'])x.string(f);x.boolean('present');x.timestamp('checkInAt');});
-    await sql.schema.createTable('donations', x=>{x.increments('id');for(const f of ['tenantId','ministryId','currency','purpose','status','donorName'])x.string(f);x.decimal('amount');x.timestamp('createdAt');x.timestamp('receivedAt');});
+    await sql.schema.createTable('donations', x=>{x.increments('id');for(const f of ['tenantId','ministryId','currency','purpose','status','donorName','memberId','email','paymentMethod','reference'])x.string(f);x.decimal('amount');for(const f of ['createdAt','receivedAt'])x.timestamp(f);for(const field of PAYMENT_DETAIL_FIELDS) { if(field==='paymentDate')x.timestamp(field);else x.string(field); }});
     await sql.schema.createTable('expenses', x=>{x.string('id');for(const f of ['tenantId','ministryId','currency','description','status','vendor','category','recordedBy','paymentMethod'])x.string(f);x.decimal('amount');x.timestamp('date');x.timestamp('createdAt');for(const field of PAYMENT_DETAIL_FIELDS) { if(field==='paymentDate')x.timestamp(field);else x.string(field); }});
     await sql.schema.createTable('system_settings', x=>{x.string('key');x.text('value');});
     await sql.schema.createTable('church_settings', x=>{x.string('tenantId');x.string('key');x.text('value');});
@@ -157,7 +157,7 @@ test('portal integration: ministries, member features, and assigned group tools 
       assert.equal((await request(`/ministry/ministries/min1/attendance/${attendanceId}`,'minleader',{},'DELETE')).status,404);
     });
     await t.test('published admin sermon appears in member library, draft stays private',async()=>{const r=await request('/church/sermons','admin',{title:'Hope',videoUrl:'https://example.test/sermon',published:true});assert.equal(r.status,201);await request('/church/sermons','admin',{title:'Draft',published:false});await sql('sermons').insert({id:'foreign-sermon',tenantId:'b',title:'Foreign',published:true});const list=await request('/member/sermons');assert.deepEqual(list.body.data.map((s:any)=>s.title),['Hope']);assert.equal((await request('/church/sermons','admin',{title:'Unsafe',videoUrl:'javascript:alert(1)'})).status,400);});
-    await t.test('prayer privacy and directory consent are enforced',async()=>{await request('/member/prayers','member',{request:'Private prayer',isPrivate:true});await request('/member/prayers','leader',{request:'Public prayer',anonymous:true});const r=await request('/member/prayers');assert.equal(r.body.mine.length,1);assert.equal(r.body.wall.length,1);assert.equal(r.body.wall[0].requesterName,'Anonymous');const other=await request('/member/prayers','leader');assert.equal(JSON.stringify(other.body).includes('Private prayer'),false);const directory=await request('/member/directory');assert.equal(directory.body.data.length,1);assert.equal(directory.body.data[0].phone,null);assert.equal(directory.body.data[0].email,'ama@example.test');await request('/member/directory/preferences','member',{directoryOptIn:false},'PUT');assert.equal((await request('/member/directory')).body.data.length,0);});
+    await t.test('prayer privacy and directory consent are enforced',async()=>{await request('/member/prayers','member',{request:'Private prayer',isPrivate:true});await request('/member/prayers','leader',{request:'Public prayer',anonymous:true});const r=await request('/member/prayers');assert.equal(r.body.mine.length,1);assert.equal(r.body.wall.length,1);assert.equal(r.body.wall[0].requesterName,'Anonymous');const other=await request('/member/prayers','leader');assert.equal(JSON.stringify(other.body).includes('Private prayer'),false);const directory=await request('/member/directory');assert.equal(directory.body.data.length,1);assert.equal(directory.body.data[0].phone,null);assert.equal(directory.body.data[0].email,'ama@example.test');await request('/member/directory/preferences','member',{directoryOptIn:false},'PUT');assert.equal((await request('/member/directory')).body.data.length,0);const cleanup=await request('/member/prayers','member',{request:'Admin cleanup test'});assert.equal(cleanup.status,201);assert.equal((await request('/member/prayers/'+cleanup.body.id,'leader',{},'DELETE')).status,403);assert.equal((await request('/member/prayers/'+cleanup.body.id,'admin',{},'DELETE')).status,200);assert.equal((await sql('prayer_requests').where({id:cleanup.body.id}).first()),undefined);});
     await t.test('church branding and attendance history load without ambiguous joins',async()=>{assert.equal((await request('/member/branding')).body.name,'Grace Church');const r=await request('/member/attendance/history');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.data.length,2);});
     await t.test('leader registration cannot forge group, tenant, medical or ministry assignment',async()=>{const r=await request('/group/groups/g1/members','leader',{firstName:'New',lastName:'Member',username:'new.group.member',password:'SyntheticTest!2026',groupId:'g2',tenantId:'b',ministryIds:['foreign'],medical:{notes:'not allowed'}});assert.equal(r.status,201,JSON.stringify(r.body));const saved=await sql('members').where({id:r.body.id}).first();assert.equal(saved.tenantId,'a');assert.equal(saved.groupId,'g1');assert.equal(saved.ministryId,null);assert.equal((await request('/group/groups/g2/members','leader',{firstName:'No',lastName:'Access'})).status,404);});
     await t.test('group messages cannot target foreign recipients; missing providers report failures',async()=>{assert.equal((await request('/group/groups/g1/communications','leader',{channel:'sms',subject:'Hello',message:'Hello',memberIds:['m3']})).status,404);const r=await request('/group/groups/g1/communications','leader',{channel:'email',subject:'Hello',message:'Hello',memberIds:['m1']});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.sent,0);assert.equal(r.body.failed,1);});
@@ -196,7 +196,38 @@ test('portal integration: ministries, member features, and assigned group tools 
     await t.test('expense status edits preserve bank details unless the method is deliberately changed', async () => {
       const create=await request('/church/expenses','finance',{amount:20,currency:'USD',category:'Utilities',paymentMethod:'bank',bankName:'Fixture Bank',transferReference:'BANK-001',status:'pending'});assert.equal(create.status,201,JSON.stringify(create.body));
       const id=create.body.id;assert.equal((await request('/church/expenses/'+id,'finance',{status:'paid'},'PUT')).status,200);const paid=await sql('expenses').where({id}).first();assert.equal(paid.status,'paid');assert.equal(paid.paymentMethod,'bank');assert.equal(paid.transferReference,'BANK-001');assert.equal(paid.bankName,'Fixture Bank');
-      assert.equal((await request('/church/expenses/'+id,'finance',{paymentMethod:'cash'},'PUT')).status,200);assert.equal((await sql('expenses').where({id}).first()).transferReference,null);
+      assert.equal((await request('/church/expenses/'+id,'finance',{paymentMethod:'cash'},'PUT')).status,200);assert.equal((await sql('expenses').where({id}).first()).status,'paid');assert.equal((await sql('expenses').where({id}).first()).transferReference,null);
+    });
+    await t.test('giving and dues payments show receipt references and can be corrected or deleted by finance roles', async () => {
+      const giving=await request('/church/giving','finance',{amount:10,currency:'GHS',donorName:'Tester',purpose:'Tithe',paymentMethod:'cash'});
+      assert.equal(giving.status,201,JSON.stringify(giving.body));
+      const givingId=giving.body.id;
+      const edited=await request('/church/giving/'+givingId,'finance',{amount:12.5,purpose:'Thanksgiving'},'PUT');
+      assert.equal(edited.status,200,JSON.stringify(edited.body));
+      assert.equal(Number(edited.body.data.amount),12.5);
+      assert.equal(edited.body.data.purpose,'Thanksgiving');
+      assert.equal((await request('/church/giving/'+givingId,'member',{amount:2},'PUT')).status,403);
+      assert.equal((await request('/church/giving/'+givingId,'member',{},'DELETE')).status,403);
+      assert.equal((await request('/church/giving/'+givingId,'finance',{},'DELETE')).status,200);
+      assert.equal((await request('/church/giving/'+givingId,'finance',{},'DELETE')).status,404);
+      const schedule=await request('/church/dues','finance',{name:'Correction Dues',amount:15,currency:'GHS',frequency:'monthly',startDate:'2026-01-01',active:true,recurring:true});
+      assert.equal(schedule.status,201,JSON.stringify(schedule.body));
+      const dueId=schedule.body.id;
+      const recorded=await request('/church/dues-payments','finance',{memberId:'m1',duesId:dueId,amount:15,paidAt:'2026-01-03T12:00:00Z',paymentMethod:'cash',collectionPeriod:'January 2026',requestId:'62345678-1234-4234-8234-123456789012'});
+      assert.equal(recorded.status,201,JSON.stringify(recorded.body));
+      const paymentId=recorded.body.data.id;
+      const list=await request('/church/dues-payments','finance');
+      const listed=list.body.data.find((p:any)=>p.id===paymentId);
+      assert.ok(listed.receiptReference, 'dues payment list must carry a receipt reference');
+      assert.ok(listed.receiptNumber);
+      const payEdited=await request('/church/dues-payments/'+paymentId,'finance',{amount:16,collectionPeriod:'January 2026 corrected'},'PUT');
+      assert.equal(payEdited.status,200,JSON.stringify(payEdited.body));
+      assert.equal(Number(payEdited.body.data.amount),16);
+      assert.equal(payEdited.body.data.collectionPeriod,'January 2026 corrected');
+      assert.equal((await request('/church/dues-payments/'+paymentId,'member',{amount:2},'PUT')).status,403);
+      assert.equal((await request('/church/dues-payments/'+paymentId,'member',{},'DELETE')).status,403);
+      assert.equal((await request('/church/dues-payments/'+paymentId,'admin',{},'DELETE')).status,200);
+      assert.equal(await sql('member_dues_payments').where({id:paymentId}).first(),undefined);
     });
     await t.test('admin group assignment promotes only chosen member account and updates access',async()=>{const r=await request('/church/groups/g1','admin',{leaderId:'member'},'PUT');assert.equal(r.status,200,JSON.stringify(r.body));assert.equal((await sql('users').where({uid:'member'}).first()).role,'GROUP_LEADER');const assigned=await request('/group/groups','member');assert.equal(assigned.status,200);assert.deepEqual(assigned.body.data.map((g:any)=>g.id),['g1']);assert.equal((await request('/group/groups/g1/overview','leader')).status,404);});
     await t.test('admin ministry assignment promotes chosen member and grants ministry access',async()=>{

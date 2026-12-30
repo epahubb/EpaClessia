@@ -1,7 +1,7 @@
 import { financeTotals } from '../lib/financeReports';
 import { ministryRoster, ministryCounts, ministryMemberNames, ministryMemberPreviews } from '../lib/ministryRoster';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
-import { sendPushToUsers } from '../lib/push';
+import { sendPushToUsers, pushToTenantRoles, pushToMember } from '../lib/push';
 import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
 import { churchAccess } from '../middleware/churchAccess';
 import { randomUUID } from 'node:crypto';
@@ -3802,6 +3802,25 @@ export const createRegisteredMember = async (req: AuthRequest, res: Response) =>
     for (const deliver of afterCommit) {
       try { await deliver(); } catch { console.warn('[members] After-commit notification failed; member and account remain saved.'); }
     }
+    const newMemberName = memberLabel(member);
+    void pushToTenantRoles(tid(req)!, ['CHURCH_ADMIN'], {
+      title: 'New member registered',
+      body: `${newMemberName} was added to the church register.`,
+      url: '/church/members',
+      tag: `member-${member.id}`,
+    }, { excludeUserId: req.user?.uid || null }).catch(() => undefined);
+    void pushToTenantRoles(tid(req)!, ['PASTOR'], {
+      title: 'New member registered',
+      body: `${newMemberName} was added to the church register.`,
+      url: '/pastor/members',
+      tag: `member-${member.id}`,
+    }, { excludeUserId: req.user?.uid || null }).catch(() => undefined);
+    void pushToTenantRoles(tid(req)!, ['SECRETARY'], {
+      title: 'New member registered',
+      body: `${newMemberName} was added to the church register.`,
+      url: '/secretary/members',
+      tag: `member-${member.id}`,
+    }, { excludeUserId: req.user?.uid || null }).catch(() => undefined);
     // Never echo the raw image bytes back in the JSON response.
     const { photo: _omitPhoto, ...safeMember } = member;
     res.status(201).json({
@@ -4422,6 +4441,18 @@ router.post('/events', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
     };
     await db('events').insert(event);
     await logActivity(req, 'create', 'events', event.id);
+    const when = event.startTime ? new Date(event.startTime).toLocaleString() : 'Soon';
+    void pushToTenantRoles(
+      tenantId,
+      ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'FINANCE', 'SECRETARY', 'MEMBER'],
+      {
+        title: `New event: ${event.title}`,
+        body: `${when}${event.location ? ` · ${event.location}` : ''}.`,
+        url: '/member/events',
+        tag: `event-${event.id}`,
+      },
+      { excludeUserId: event.createdBy || null },
+    ).catch(() => undefined);
     res.status(201).json(event);
   } catch (error) {
     console.error('POST /events error:', error);
@@ -4506,7 +4537,20 @@ router.put('/events/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER
     if (!Object.keys(updates).length) return res.status(400).json({ error: 'No event changes were supplied.' });
     await db('events').where({ id: req.params.id, tenantId }).update(updates);
     await logActivity(req, 'update', 'events', req.params.id);
-    res.json({ success: true, event: await db('events').where({ id: req.params.id, tenantId }).first() });
+    const updatedEvent = await db('events').where({ id: req.params.id, tenantId }).first();
+    const when = updatedEvent?.startTime ? new Date(updatedEvent.startTime).toLocaleString() : 'Soon';
+    void pushToTenantRoles(
+      tenantId,
+      ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'SECRETARY', 'MEMBER'],
+      {
+        title: `Event updated: ${updatedEvent?.title || 'Church event'}`,
+        body: `${when}${updatedEvent?.location ? ` · ${updatedEvent.location}` : ''}.`,
+        url: '/member/events',
+        tag: `event-${updatedEvent?.id || req.params.id}`,
+      },
+      { excludeUserId: existing.createdBy || eventActorUid(req) || null },
+    ).catch(() => undefined);
+    res.json({ success: true, event: updatedEvent });
   } catch (error) {
     console.error('PUT /events/:id error:', error);
     res.status(500).json({ error: 'Failed to update event' });
@@ -4743,10 +4787,112 @@ router.post('/giving', requireRole('CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 
     const [insertedId] = await db('donations').insert(record).returning('id');
     const id = typeof insertedId === 'object' ? insertedId.id : insertedId;
     await logActivity(req, 'create', 'donations', String(id));
+    void pushToTenantRoles(
+      tid(req)!,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: `Giving recorded: ${record.currency} ${Number(record.amount).toFixed(2)}`,
+        body: `${record.donorName} · ${record.purpose} · ${method.replaceAll('_', ' ')}.`,
+        url: '/finance/giving',
+        tag: `giving-${String(id)}`,
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    if (record.memberId) {
+      const giver = await db('members').where({ id: record.memberId, tenantId: tid(req) }).first().catch(() => null);
+      if (giver) {
+        void pushToMember(tid(req)!, giver, {
+          title: 'Giving recorded',
+          body: `${record.currency} ${Number(record.amount).toFixed(2)} for ${record.purpose} was recorded.`,
+          url: '/member/giving',
+          tag: `giving-${String(id)}`,
+        }, { excludeUserId: req.user?.uid || null }).catch(() => undefined);
+      }
+    }
     res.status(201).json({ ...record, id });
   } catch (error) {
     console.error('Record giving error:', error);
     res.status(500).json({ error: 'Failed to record gift' });
+  }
+});
+
+router.put('/giving/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req)!;
+    const existing = await db('donations').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Giving record not found.' });
+    const body = req.body || {};
+    const merged = { ...existing, ...body };
+    const amount = Number(merged.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 999999999999) return res.status(400).json({ error: 'Enter a valid positive amount.' });
+    const currency = String(merged.currency || 'GHS');
+    if (!/^[A-Z]{3}$/.test(currency)) return res.status(400).json({ error: 'Use a three-letter currency code.' });
+    const receivedAt = new Date(merged.receivedAt || merged.createdAt || new Date());
+    if (!Number.isFinite(receivedAt.getTime())) return res.status(400).json({ error: 'Choose a valid collection date and time.' });
+    const memberId = merged.memberId ? String(merged.memberId) : null;
+    if (memberId && !await excludeDeletedMembers(db('members').where({ id: memberId, tenantId }).select('id'), await memberSupportsSoftDelete(db)).first()) {
+      return res.status(400).json({ error: 'Choose a member of this church.' });
+    }
+    const ministryId = merged.ministryId ? String(merged.ministryId) : null;
+    if (ministryId && !await db('ministries').where({ id: ministryId, tenantId }).first()) {
+      return res.status(400).json({ error: 'Choose a ministry from this church.' });
+    }
+    const method = String(merged.paymentMethod || 'cash');
+    const detailError = validatePaymentDetails(method, merged);
+    if (detailError) return res.status(400).json({ error: detailError });
+    const updates: any = {
+      amount: Math.round(amount * 100) / 100,
+      currency,
+      receivedAt,
+      donorName: body.donorName !== undefined ? (String(body.donorName || '').trim() || 'Anonymous') : (existing.donorName || 'Anonymous'),
+      paymentMethod: method,
+      purpose: body.purpose !== undefined ? (String(body.purpose || '').trim() || 'General') : (existing.purpose || 'General'),
+      memberId,
+      ministryId,
+      email: body.email !== undefined ? (String(body.email || '').trim() || null) : (existing.email || null),
+      ...normalizePaymentDetails(method, merged),
+    };
+    await db('donations').where({ id: existing.id, tenantId }).update(updates);
+    await logActivity(req, 'update', 'donations', existing.id, `Giving updated to ${currency} ${updates.amount}`);
+    void pushToTenantRoles(
+      tenantId,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: `Giving updated: ${currency} ${updates.amount.toFixed(2)}`,
+        body: `${updates.donorName} · ${updates.purpose}.`,
+        url: '/finance/giving',
+        tag: `giving-${existing.id}`,
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    res.json({ success: true, data: await db('donations').where({ id: existing.id, tenantId }).first() });
+  } catch (error) {
+    console.error('PUT /giving/:id error:', error);
+    res.status(500).json({ error: 'Failed to update this giving record.' });
+  }
+});
+
+router.delete('/giving/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req)!;
+    const existing = await db('donations').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Giving record not found.' });
+    await db('donations').where({ id: existing.id, tenantId }).delete();
+    await logActivity(req, 'delete', 'donations', existing.id, `Deleted giving ${existing.currency || ''} ${existing.amount}`);
+    void pushToTenantRoles(
+      tenantId,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: 'Giving record deleted',
+        body: `${existing.donorName || 'Anonymous'} · ${existing.purpose || 'General'} · ${existing.currency || 'GHS'} ${Number(existing.amount || 0).toFixed(2)} was removed.`,
+        url: '/finance/giving',
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    res.json({ success: true, message: 'Giving record deleted.' });
+  } catch (error) {
+    console.error('DELETE /giving/:id error:', error);
+    res.status(500).json({ error: 'Failed to delete this giving record.' });
   }
 });
 
@@ -5133,6 +5279,17 @@ router.post('/communications/announcements', requireRole('CHURCH_ADMIN', 'PASTOR
       sentBy: req.user?.uid || null,
       createdAt: new Date(),
     });
+    void pushToTenantRoles(
+      tid(req)!,
+      ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'FINANCE', 'SECRETARY', 'MEMBER'],
+      {
+        title: `Announcement: ${subject}`,
+        body: String(message || '').trim().slice(0, 180) || 'Open the member portal for details.',
+        url: '/member/dashboard',
+        tag: `announcement-${Date.now()}`,
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
     res.status(201).json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Failed to post announcement' });
@@ -5579,6 +5736,19 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
         await db(table).insert(row);
       }
       await logActivity(req, 'create', table, row.id);
+      if (table === 'sermons' && row.published !== false && row.published !== 0) {
+        void pushToTenantRoles(
+          tid(req)!,
+          ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'FINANCE', 'SECRETARY', 'MEMBER'],
+          {
+            title: `New sermon: ${row.title}`,
+            body: row.speaker ? `Shared by ${row.speaker}.` : 'A new sermon is available in the member portal.',
+            url: '/member/sermons',
+            tag: `sermon-${row.id}`,
+          },
+          { excludeUserId: req.user?.uid || null },
+        ).catch(() => undefined);
+      }
       res.status(201).json(row);
     } catch (e: any) {
       console.error(`POST ${basePath} error:`, e);
@@ -5630,6 +5800,19 @@ function registerCrud(basePath: string, table: string, opts: CrudOpts) {
         await db(table).where({ id: (req as any).params.id, tenantId: tid(req) }).update(patch);
       }
       await logActivity(req, 'update', table, (req as any).params.id);
+      if (table === 'sermons' && existing.published !== false && existing.published !== 0) {
+        void pushToTenantRoles(
+          tid(req)!,
+          ['CHURCH_ADMIN', 'PASTOR', 'MINISTRY_LEADER', 'GROUP_LEADER', 'FINANCE', 'SECRETARY', 'MEMBER'],
+          {
+            title: `Sermon updated: ${patch.title || existing.title || 'Sermon library'}`,
+            body: 'Open the sermon library to see the latest changes.',
+            url: '/member/sermons',
+            tag: `sermon-${existing.id}`,
+          },
+          { excludeUserId: req.user?.uid || null },
+        ).catch(() => undefined);
+      }
       res.json({ success: true });
     } catch (e: any) {
       console.error(`PUT ${basePath} error:`, e);
@@ -5892,12 +6075,34 @@ for (const decision of ['approve', 'reject'] as const) {
         const { total } = (await ministryRoster(db, tenantId, ministry.id, await memberSupportsSoftDelete(db)).count({ total: '*' }).first()) as any;
         await db('ministries').where({ id: ministry.id, tenantId }).update({ memberCount: Number(total) || 0 });
         await logActivity(req, 'approve_join_request', 'ministries', ministry.id, `${memberLabel(member)} approved`);
+        void pushToMember(
+          tenantId,
+          member,
+          {
+            title: `Ministry request approved: ${String(ministry.name || 'Ministry').trim()}`,
+            body: `You are now a member of ${String(ministry.name || 'this ministry').trim()}.`,
+            url: '/member/groups',
+            tag: `ministry-${ministry.id}`,
+          },
+        ).catch(() => undefined);
         return res.json({ success: true, status: 'approved', message: `${memberLabel(member)} was approved and added to ${ministry.name}.` });
       }
       await db('ministry_join_requests').where({ id: request.id, tenantId }).update({
         status: 'rejected', decidedAt: now, decidedBy: actor, updatedAt: now,
       });
       await logActivity(req, 'reject_join_request', 'ministries', ministry.id);
+      const rejectedMember = await db('members').where({ id: request.memberId, tenantId }).first().catch(() => null);
+      if (rejectedMember) {
+        void pushToMember(
+          tenantId,
+          rejectedMember,
+          {
+            title: `Ministry request declined: ${String(ministry.name || 'Ministry').trim()}`,
+            body: 'Your request to join this ministry was not approved. Contact the church office if you have questions.',
+            url: '/member/groups',
+          },
+        ).catch(() => undefined);
+      }
       return res.json({ success: true, status: 'rejected', message: 'The join request was rejected.' });
     } catch (error) {
       console.error(`POST /ministries/:id/join-requests/:requestId/${decision} error:`, error);
@@ -5925,6 +6130,14 @@ registerCrud('/budgets', 'budgets', {
   filterFields: ['fiscalYear'],
 });
 // Staff-recorded dues are a separate ledger, not ordinary donations.
+function receiptMetaFor(record: any) {
+  const reference = String(record.reference || record.transactionId || record.transferReference || record.externalReference || record.id || '');
+  const paidAt = record.receivedAt || record.paidAt || record.createdAt || new Date();
+  const suffix = reference.replace(/[^A-Za-z0-9]/g, '').slice(-10).toUpperCase();
+  const receiptNumber = `RCPT-${new Date(paidAt).getFullYear()}-${suffix || String(record.id || '').slice(-8).toUpperCase()}`;
+  return { receiptNumber, reference };
+}
+
 router.get('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
   try {
     const photoFlag = await memberHasPhotoSelect(db, 'm.');
@@ -5934,7 +6147,18 @@ router.get('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), a
       .where('p.tenantId', tid(req)).select('p.*', 'm.firstName', 'm.lastName', 'm.membershipId', 'd.name as duesName');
     if (photoFlag) query = query.select(photoFlag.expression);
     const data = await query.orderBy('p.paidAt', 'desc');
-    res.json({ data: data.map(r => ({ ...r, hasPhoto: Boolean(r.hasPhoto), memberName: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.memberId })) });
+    res.json({
+      data: data.map(r => {
+        const receipt = receiptMetaFor(r);
+        return {
+          ...r,
+          hasPhoto: Boolean(r.hasPhoto),
+          memberName: `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.memberId,
+          receiptNumber: receipt.receiptNumber,
+          receiptReference: r.externalReference || receipt.receiptNumber || receipt.reference,
+        };
+      }),
+    });
   } catch (error) { console.error('Dues ledger fetch failed:', error); res.status(500).json({ error: 'Failed to load dues payments.' }); }
 });
 router.post('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
@@ -5972,8 +6196,127 @@ router.post('/dues-payments', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), 
       await trx('church_activity_log').insert({ tenantId, userId: req.user!.uid, userName: (req as any).dbUser?.name || 'Finance staff', action: 'DUES_PAYMENT_RECORDED', entity: 'member_dues_payments', entityId: saved.id, details: `${saved.currency} ${saved.amount} · ${collectionPeriod}`, ipAddress: req.ip || null, createdAt: new Date() });
       return saved;
     });
+    const payingMember = await db('members').where({ id: row.memberId, tenantId }).first().catch(() => null);
+    void pushToTenantRoles(
+      tenantId,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: `Dues payment recorded: ${row.currency} ${Number(row.amount).toFixed(2)}`,
+        body: `${memberLabel(payingMember || row.memberId)} · ${collectionPeriod}.`,
+        url: '/finance/dues',
+        tag: `dues-${row.id}`,
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    if (payingMember) {
+      void pushToMember(
+        tenantId,
+        payingMember,
+        {
+          title: 'Dues payment recorded',
+          body: `${row.currency} ${Number(row.amount).toFixed(2)} for ${collectionPeriod} was recorded by the church.`,
+          url: '/member/giving',
+          tag: `dues-${row.id}`,
+        },
+        { excludeUserId: req.user?.uid || null },
+      ).catch(() => undefined);
+    }
     res.status(201).json({ data: row });
   } catch (error: any) { if (!error.status) console.error('Dues payment save failed:', error); res.status(error.status || 500).json({ error: error.status ? error.message : 'Failed to record dues payment. Retry the same submission.' }); }
+});
+
+router.put('/dues-payments/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req)!;
+    const existing = await db('member_dues_payments').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Dues payment not found.' });
+    const body = req.body || {};
+    const merged = { ...existing, ...body };
+    const memberId = String(merged.memberId || '');
+    const duesId = String(merged.duesId || '');
+    if (!memberId || memberId.length > 255 || !duesId || duesId.length > 255) return res.status(400).json({ error: 'Choose a member and dues schedule.' });
+    const amount = Number(merged.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.00001) {
+      return res.status(400).json({ error: 'Enter a positive amount with at most two decimal places.' });
+    }
+    const paidAt = new Date(merged.paidAt);
+    if (!Number.isFinite(paidAt.getTime()) || paidAt.getTime() > Date.now() + 300000) return res.status(400).json({ error: 'Enter a valid payment date, not in the future.' });
+    const method = String(merged.paymentMethod || 'cash');
+    if (!['cash', 'mobile_money', 'bank', 'cheque', 'card'].includes(method)) return res.status(400).json({ error: 'Choose a payment method.' });
+    const collectionPeriod = String(merged.collectionPeriod || '').trim();
+    const notes = String(merged.notes || '').trim();
+    const externalReference = String(merged.externalReference || '').trim();
+    if (!collectionPeriod || collectionPeriod.length > 100 || notes.length > 2000 || externalReference.length > 200) {
+      return res.status(400).json({ error: 'Enter a collection period; keep notes and reference within their limits.' });
+    }
+    if (method !== 'cash' && !externalReference) return res.status(400).json({ error: 'Enter the payment transaction or receipt reference.' });
+    const supported = await memberSupportsSoftDelete(db);
+    const member = await excludeDeletedMembers(db('members').where({ id: memberId, tenantId }), supported).first();
+    if (!member || member.membershipStatus === 'visitor') return res.status(404).json({ error: 'Choose a registered member in this church.' });
+    const dues = await db('member_dues').where({ id: duesId, tenantId }).first();
+    if (!dues || (!dues.active && String(dues.id) !== String(existing.duesId))) return res.status(404).json({ error: 'Choose an active dues schedule in this church.' });
+    if (!dues.recurring) {
+      const duplicate = await db('member_dues_payments')
+        .where({ tenantId, memberId, duesId, status: 'completed' })
+        .whereNot({ id: existing.id })
+        .first();
+      if (duplicate) return res.status(409).json({ error: 'This member has already paid this one-time due.' });
+    }
+    await db('member_dues_payments').where({ id: existing.id, tenantId }).update({
+      memberId,
+      duesId,
+      amount: Math.round(amount * 100) / 100,
+      currency: dues.currency || existing.currency || 'GHS',
+      netAmount: amount,
+      totalAmount: amount,
+      paymentMethod: method,
+      externalReference: externalReference || null,
+      collectionPeriod,
+      notes: notes || null,
+      paidAt,
+    });
+    await logActivity(req, 'update', 'member_dues_payments', existing.id, `Dues payment updated to ${dues.currency || existing.currency || 'GHS'} ${amount}`);
+    void pushToTenantRoles(
+      tenantId,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: `Dues payment updated: ${dues.currency || existing.currency || 'GHS'} ${amount.toFixed(2)}`,
+        body: `${memberLabel(member)} · ${dues.name || 'Dues'} · ${collectionPeriod}.`,
+        url: '/finance/dues',
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    const updated = await db('member_dues_payments').where({ id: existing.id, tenantId }).first();
+    const receipt = receiptMetaFor(updated);
+    res.json({ success: true, data: { ...updated, receiptNumber: receipt.receiptNumber, receiptReference: updated.externalReference || receipt.receiptNumber } });
+  } catch (error) {
+    console.error('PUT /dues-payments/:id error:', error);
+    res.status(500).json({ error: 'Failed to update this dues payment.' });
+  }
+});
+
+router.delete('/dues-payments/:id', requireRole('CHURCH_ADMIN', 'PASTOR', 'FINANCE'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req)!;
+    const existing = await db('member_dues_payments').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Dues payment not found.' });
+    await db('member_dues_payments').where({ id: existing.id, tenantId }).delete();
+    await logActivity(req, 'delete', 'member_dues_payments', existing.id, `Deleted dues payment ${existing.currency || ''} ${existing.amount}`);
+    void pushToTenantRoles(
+      tenantId,
+      ['FINANCE', 'CHURCH_ADMIN', 'PASTOR'],
+      {
+        title: 'Dues payment deleted',
+        body: `${existing.currency || 'GHS'} ${Number(existing.amount || 0).toFixed(2)} · ${existing.collectionPeriod || 'Member dues'} was removed.`,
+        url: '/finance/dues',
+      },
+      { excludeUserId: req.user?.uid || null },
+    ).catch(() => undefined);
+    res.json({ success: true, message: 'Dues payment deleted.' });
+  } catch (error) {
+    console.error('DELETE /dues-payments/:id error:', error);
+    res.status(500).json({ error: 'Failed to delete this dues payment.' });
+  }
 });
 
 registerCrud('/dues', 'member_dues', {

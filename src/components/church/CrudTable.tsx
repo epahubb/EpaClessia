@@ -3,7 +3,7 @@ import {
   Box, Button, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Paper, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, TextField,
   MenuItem, CircularProgress, Stack, Checkbox, FormControlLabel, Tooltip,
-  Autocomplete, Divider, Typography, Alert, TablePagination
+  Autocomplete, Divider, Typography, Alert, TablePagination, Card, CardContent, useMediaQuery
 } from '@mui/material';
 import { Add, Edit, Delete, Refresh } from '@mui/icons-material';
 import AuthedImageField from '../common/AuthedImageField';
@@ -60,7 +60,12 @@ type Props = {
   deleteRow?: (id: string) => Promise<any>;
   idKey?: string;
   addLabel?: string;
-  rowActions?: (row: any, reload: () => void) => React.ReactNode;
+  rowActions?: (row: any, reload: () => void, actions?: { edit: () => void; remove: () => void }) => React.ReactNode;
+  /**
+   * Hides the standard pencil/trash icons when the page places edit/delete in
+   * its own row menu (for example beside a Receipt button).
+   */
+  hideDefaultRowActions?: boolean;
   /**
    * Extra controls rendered in the toolbar next to the Add button, for things
    * like spreadsheet import. Receives `reload` so the action can refresh the
@@ -206,8 +211,9 @@ const ListField: React.FC<{
 export const CrudTable: React.FC<Props> = ({
   columns, fields, fetchRows, fetchPage, createRow, updateRow, deleteRow,
   idKey = 'id', addLabel = 'Add New', rowActions, toolbarActions, emptyText = 'No records yet.',
-  onDialogOpen, onCreated, searchable = false, deleteConfirmText,
+  onDialogOpen, onCreated, searchable = false, deleteConfirmText, hideDefaultRowActions = false,
 }) => {
+  const isMobile = useMediaQuery('(max-width:899px)');
   const [localSearch, setLocalSearch] = useState('');
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -368,6 +374,8 @@ export const CrudTable: React.FC<Props> = ({
 
   const displayRows = searchable && localSearch.trim() ? rows.filter(row => columns.some(c => String(row[c.key] ?? '').toLowerCase().includes(localSearch.trim().toLowerCase()))) : rows;
   const showActions = !!(updateRow || deleteRow || rowActions);
+  const rowActionHandlers = (row: any) => ({ edit: () => openEdit(row), remove: () => void del(row) });
+  const emptyMessage = listError ? 'Unable to load the list. Use Retry or Refresh.' : localSearch.trim() ? 'No records match your search.' : search ? 'No members match your search.' : emptyText;
 
   return (
     <Box>
@@ -389,6 +397,37 @@ export const CrudTable: React.FC<Props> = ({
           )}
         </Stack>
       )}
+      {isMobile ? (
+        <Stack spacing={1.5}>
+          {loading ? (
+            <Paper variant="outlined" sx={{ py: 4, textAlign: 'center' }}><CircularProgress size={28} /></Paper>
+          ) : displayRows.length === 0 ? (
+            <Paper variant="outlined" sx={{ py: 4, px: 2, textAlign: 'center', color: 'text.secondary' }}>{emptyMessage}</Paper>
+          ) : displayRows.map((row, i) => (
+            <Card key={row[idKey] || i} variant="outlined">
+              <CardContent sx={{ p: 1.75, '&:last-child': { pb: 1.75 } }}>
+                {columns.map(c => (
+                  <Box key={c.key} sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1.5, py: 0.6, borderBottom: 1, borderColor: 'divider', '&:last-of-type': { borderBottom: 0 } }}>
+                    {c.label ? (
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, flex: '0 0 36%', pt: 0.25 }}>{c.label}</Typography>
+                    ) : null}
+                    <Box sx={{ flex: 1, minWidth: 0, textAlign: c.label ? 'right' : 'left', overflowWrap: 'anywhere', display: 'flex', justifyContent: c.label ? 'flex-end' : 'flex-start' }}>
+                      {c.render ? c.render(row) : (row[c.key] ?? '—')}
+                    </Box>
+                  </Box>
+                ))}
+                {showActions && (
+                  <Stack direction="row" spacing={1} justifyContent="flex-end" alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 1.5, pt: 1.25, borderTop: 1, borderColor: 'divider' }}>
+                    {rowActions?.(row, reload, rowActionHandlers(row))}
+                    {!hideDefaultRowActions && updateRow && <Button size="small" variant="outlined" onClick={() => openEdit(row)}>Edit</Button>}
+                    {!hideDefaultRowActions && deleteRow && <Button size="small" variant="outlined" color="error" onClick={() => void del(row)}>Delete</Button>}
+                  </Stack>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+        </Stack>
+      ) : (
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableHead>
@@ -401,15 +440,15 @@ export const CrudTable: React.FC<Props> = ({
             {loading ? (
               <TableRow><TableCell colSpan={columns.length + 1} align="center" sx={{ py: 4 }}><CircularProgress size={28} /></TableCell></TableRow>
             ) : displayRows.length === 0 ? (
-              <TableRow><TableCell colSpan={columns.length + 1} align="center" sx={{ py: 4, color: 'text.secondary' }}>{listError ? 'Unable to load the list. Use Retry or Refresh.' : localSearch.trim() ? 'No records match your search.' : search ? 'No members match your search.' : emptyText}</TableCell></TableRow>
+              <TableRow><TableCell colSpan={columns.length + 1} align="center" sx={{ py: 4, color: 'text.secondary' }}>{emptyMessage}</TableCell></TableRow>
             ) : displayRows.map((row, i) => (
               <TableRow key={row[idKey] || i} hover>
                 {columns.map(c => <TableCell key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</TableCell>)}
                 {showActions && (
                   <TableCell align="right">
-                    {rowActions && rowActions(row, reload)}
-                    {updateRow && <Tooltip title="Edit"><IconButton size="small" onClick={() => openEdit(row)}><Edit fontSize="small" /></IconButton></Tooltip>}
-                    {deleteRow && <Tooltip title="Delete"><IconButton size="small" color="error" onClick={() => del(row)}><Delete fontSize="small" /></IconButton></Tooltip>}
+                    {rowActions?.(row, reload, rowActionHandlers(row))}
+                    {!hideDefaultRowActions && updateRow && <Tooltip title="Edit"><IconButton size="small" onClick={() => openEdit(row)}><Edit fontSize="small" /></IconButton></Tooltip>}
+                    {!hideDefaultRowActions && deleteRow && <Tooltip title="Delete"><IconButton size="small" color="error" onClick={() => void del(row)}><Delete fontSize="small" /></IconButton></Tooltip>}
                   </TableCell>
                 )}
               </TableRow>
@@ -417,6 +456,7 @@ export const CrudTable: React.FC<Props> = ({
           </TableBody>
         </Table>
       </TableContainer>
+      )}
       {paginated && <TablePagination component="div" sx={{ '& .MuiTablePagination-toolbar': { px: { xs: 0, sm: 2 }, flexWrap: 'wrap' }, '& .MuiTablePagination-selectLabel': { fontSize: 12 }, '& .MuiTablePagination-displayedRows': { fontSize: 12 }, '& .MuiTablePagination-actions': { ml: { xs: 1, sm: 2 } } }} count={total} page={page} rowsPerPage={pageSize} rowsPerPageOptions={[25, 50, 100]} onPageChange={(_e, value) => setPage(value)} onRowsPerPageChange={e => { setPageSize(Number(e.target.value)); setPage(0); }} />}
 
       <Dialog open={open} onClose={() => { if (!imageProcessing && !saving) setOpen(false); }} fullWidth maxWidth="sm">
@@ -458,21 +498,34 @@ export const CrudTable: React.FC<Props> = ({
                   />
                 )}
               />
-            ) : f.type === 'autocomplete' ? (
-              <Autocomplete
-                key={f.name}
-                freeSolo={f.freeSolo !== false}
-                options={(f.options || []).map(o => o.value)}
-                value={getField(form, f.name) ?? ''}
-                // `onInputChange` (not just onChange) is what captures a value
-                // the user types but never picks from the dropdown.
-                onInputChange={(_, v) => setForm(setField(form, f.name, v))}
-                onChange={(_, v) => setForm(setField(form, f.name, v ?? ''))}
-                renderInput={(params) => (
-                  <TextField {...params} label={f.label} required={f.required} helperText={f.helperText} fullWidth />
-                )}
-              />
-            ) : f.type === 'image' ? (
+            ) : f.type === 'autocomplete' ? (() => {
+              const choices = (f.options || []).map((o: any) => typeof o === 'string' ? { value: o, label: o } : o);
+              const currentValue = getField(form, f.name) ?? '';
+              const selected = currentValue
+                ? choices.find((o: any) => o.value === currentValue) || { value: currentValue, label: String(currentValue) }
+                : null;
+              const allowFreeText = f.freeSolo !== false;
+              return (
+                <Autocomplete
+                  key={f.name}
+                  freeSolo={allowFreeText}
+                  options={choices}
+                  getOptionLabel={(option: any) => typeof option === 'string' ? option : (option?.label ?? option?.value ?? '')}
+                  isOptionEqualToValue={(option: any, value: any) => (option?.value ?? option) === (value?.value ?? value)}
+                  value={selected}
+                  noOptionsText="No matching choices"
+                  onChange={(_, value: any) => setForm(setField(form, f.name, value && typeof value === 'object' ? (value.value ?? '') : (value ?? '')))}
+                  onInputChange={(_, value, reason) => {
+                    if (allowFreeText && (reason === 'input' || reason === 'clear')) {
+                      setForm(setField(form, f.name, value ?? ''));
+                    }
+                  }}
+                  renderInput={(params) => (
+                    <TextField {...params} label={f.label} required={f.required} helperText={f.helperText} fullWidth />
+                  )}
+                />
+              );
+            })() : f.type === 'image' ? (
               <AuthedImageField
                 key={f.name}
                 label={f.label}

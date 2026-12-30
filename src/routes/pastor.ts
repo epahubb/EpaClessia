@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction } from 'express';
+import { sendPushToUser } from '../lib/push';
 import db from '../lib/db';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
@@ -296,10 +297,36 @@ router.put('/prayers/:id', async (req: AuthRequest, res) => {
     if (updates.followUpDate) updates.followUpDate = new Date(updates.followUpDate);
     await db('prayer_requests').where({ id: req.params.id, tenantId }).update(updates);
     const fresh = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+    if ('status' in req.body && existing.createdBy && String(existing.createdBy) !== String(uid(req) || '')) {
+      void sendPushToUser(
+        String(existing.createdBy),
+        {
+          title: 'Prayer request updated',
+          body: `Your prayer request status is now ${fresh?.status || 'updated'}.`,
+          url: '/member/prayer',
+          tag: `prayer-${existing.id}`,
+        },
+        tenantId,
+      ).catch(() => undefined);
+    }
     res.json(fresh);
   } catch (error) {
     console.error('pastor update prayer error:', error);
     res.status(500).json({ error: 'Failed to update prayer request' });
+  }
+});
+
+router.delete('/prayers/:id', requireRole('PASTOR', 'CHURCH_ADMIN'), async (req: AuthRequest, res) => {
+  try {
+    const tenantId = tid(req);
+    const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
+    if (!existing) return res.status(404).json({ error: 'Prayer request not found' });
+    await db('prayer_updates').where({ tenantId, prayerId: existing.id }).del().catch(() => undefined);
+    await db('prayer_requests').where({ id: existing.id, tenantId }).delete();
+    res.json({ success: true, message: 'Prayer request deleted.' });
+  } catch (error) {
+    console.error('pastor delete prayer error:', error);
+    res.status(500).json({ error: 'Failed to delete prayer request' });
   }
 });
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Box, Typography, Tabs, Tab, Grid, Card, CardContent, Chip, Button, Alert, Stack, CircularProgress } from '@mui/material';
+import { Box, Typography, Tabs, Tab, Grid, Card, CardContent, Chip, Button, Alert, Stack, CircularProgress, Menu, MenuItem, IconButton, Tooltip } from '@mui/material';
+import { MoreVertical } from 'lucide-react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip as RTooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts';
 import CrudTable from '../../components/church/CrudTable';
 import api from '../../services/api';
@@ -8,6 +9,35 @@ import FinanceDocuments from './FinanceDocuments';
 import ReceiptDialog from '../../components/finance/ReceiptDialog';
 import churchApi from '../../services/churchApi';
 import MemberAvatar from '../../components/common/MemberAvatar';
+import { useAuth } from '../../contexts/AuthContext';
+
+const FinanceRowActions: React.FC<{
+  receiptLabel?: string;
+  onReceipt: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}> = ({ receiptLabel = 'Receipt', onReceipt, onEdit, onDelete }) => {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const close = () => setAnchor(null);
+  return (
+    <Stack direction="row" spacing={0.25} alignItems="center" justifyContent="flex-end">
+      <Button size="small" onClick={onReceipt}>{receiptLabel}</Button>
+      {(onEdit || onDelete) && (
+        <>
+          <Tooltip title="More actions">
+            <IconButton size="small" aria-label="More actions" onClick={(e) => setAnchor(e.currentTarget)}>
+              <MoreVertical size={18} />
+            </IconButton>
+          </Tooltip>
+          <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={close}>
+            {onEdit && <MenuItem onClick={() => { close(); onEdit(); }}>Edit</MenuItem>}
+            {onDelete && <MenuItem sx={{ color: 'error.main' }} onClick={() => { close(); onDelete(); }}>Delete</MenuItem>}
+          </Menu>
+        </>
+      )}
+    </Stack>
+  );
+};
 
 const GHS = (n: number) => new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
 const COLORS = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7', '#ec4899'];
@@ -191,6 +221,9 @@ const Overview: React.FC = () => {
 };
 
 export const Finance: React.FC<{ section?: number }> = ({ section }) => {
+  const { user, currentContext } = useAuth();
+  const role = String(currentContext?.role || user?.role || '');
+  const canManagePayments = ['CHURCH_ADMIN', 'PASTOR', 'FINANCE', 'SUPER_ADMIN'].includes(role);
   const [tab, setTab] = useState(() => {
     if (section != null) return section;
     const reference = new URLSearchParams(window.location.search).get('reference') || new URLSearchParams(window.location.search).get('trxref');
@@ -314,7 +347,7 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
   ];
   const pledgeFields: any[] = [
     currencyField,
-    { name: 'memberId', label: 'Member', type: 'select', options: members, required: true, helperText: 'Only registered members of this church can make a pledge.' },
+    { name: 'memberId', label: 'Member', type: 'autocomplete', options: members, freeSolo: false, required: true, helperText: 'Search by name or member ID. Only registered members of this church can make a pledge.' },
     {
       name: 'purpose', label: 'Purpose', type: 'autocomplete', options: asOptions(purposes),
       defaultValue: 'Building Fund', freeSolo: true,
@@ -377,7 +410,7 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
     { key: 'condition', label: 'Condition' }, { key: 'location', label: 'Location' },
   ];
   const duesPaymentFields: any[] = [
-    { name: 'memberId', label: 'Member', type: 'select', options: members, required: true },
+    { name: 'memberId', label: 'Member', type: 'autocomplete', options: members, freeSolo: false, required: true, helperText: 'Type a name or member ID to filter the member list.' },
     { name: 'duesId', label: 'Dues schedule', type: 'select', options: duesSchedules.filter(d => d.active).map(d => ({ value: d.id, label: `${d.name} (${d.currency || 'GHS'} ${Number(d.amount).toFixed(2)})` })), required: true },
     { name: 'amount', label: 'Amount received (schedule currency)', type: 'number', required: true },
     { name: 'collectionPeriod', label: 'Collection period', required: true, helperText: 'For example: October 2026, week of 12 October, or Annual 2026.' },
@@ -391,7 +424,8 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
     { key: 'duesName', label: 'Dues' }, { key: 'collectionPeriod', label: 'Period' },
     { key: 'amount', label: 'Amount', render: (r: any) => `${r.currency || 'GHS'} ${Number(r.amount).toFixed(2)}` },
     { key: 'paidAt', label: 'Paid at', render: (r: any) => r.paidAt ? new Date(r.paidAt).toLocaleString() : '—' },
-    { key: 'paymentMethod', label: 'Method' }, { key: 'externalReference', label: 'Receipt reference' },
+    { key: 'paymentMethod', label: 'Method' },
+    { key: 'receiptReference', label: 'Receipt reference', render: (r: any) => r.receiptReference || r.externalReference || r.receiptNumber || r.reference || '—' },
     { key: 'status', label: 'Status' },
   ];
   const recordDuesPayment = (data: any) => {
@@ -419,7 +453,28 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
       {section == null && <><Typography variant="h4" fontWeight={800} gutterBottom>Finance</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>Tithes, offerings, donations, pledges, welfare, expenses, budgets, inventory and reports.</Typography><Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>{tabDefs.map(t => <Tab key={t} label={t} />)}</Tabs></>}
       {tab === 0 && <Overview />}
       {tab === 10 && <FinanceDocuments />}
-      {tab === 1 && <CrudTable searchable columns={givingCols} fields={givingFields} fetchRows={() => churchApi.getGiving()} createRow={withRememberedPurpose(churchApi.addGiving, 'giving')} addLabel="Record Giving" emptyText="No giving records yet." rowActions={(r: any) => <Button size="small" onClick={() => setReceipt({ kind: 'giving', id: r.id })}>Receipt</Button>} />}
+      {tab === 1 && (
+        <CrudTable
+          searchable
+          columns={givingCols}
+          fields={givingFields}
+          fetchRows={() => churchApi.getGiving()}
+          createRow={withRememberedPurpose(churchApi.addGiving, 'giving')}
+          updateRow={canManagePayments ? churchApi.updateGiving : undefined}
+          deleteRow={canManagePayments ? churchApi.deleteGiving : undefined}
+          hideDefaultRowActions
+          deleteConfirmText="Delete this giving record? This cannot be undone."
+          addLabel="Record Giving"
+          emptyText="No giving records yet."
+          rowActions={(r: any, _reload: () => void, actions?: { edit: () => void; remove: () => void }) => (
+            <FinanceRowActions
+              onReceipt={() => setReceipt({ kind: 'giving', id: r.id })}
+              onEdit={canManagePayments ? actions?.edit : undefined}
+              onDelete={canManagePayments ? actions?.remove : undefined}
+            />
+          )}
+        />
+      )}
       {tab === 2 && <CrudTable searchable columns={pledgeCols} fields={pledgeFields} fetchRows={() => churchApi.getPledges()} createRow={withRememberedPurpose(churchApi.createPledge, 'pledge')} updateRow={churchApi.updatePledge} deleteRow={churchApi.deletePledge} addLabel="Add Pledge" />}
       {tab === 3 && <CrudTable searchable columns={expenseCols} fields={expenseFields} fetchRows={() => churchApi.getExpenses()} createRow={churchApi.createExpense} updateRow={churchApi.updateExpense} deleteRow={churchApi.deleteExpense} addLabel="Record Expense" />}
       {tab === 4 && <CrudTable searchable columns={budgetCols} fields={budgetFields} fetchRows={() => churchApi.getBudgets()} createRow={churchApi.createBudget} updateRow={churchApi.updateBudget} deleteRow={churchApi.deleteBudget} addLabel="Add Budget Line" />}
@@ -442,10 +497,51 @@ export const Finance: React.FC<{ section?: number }> = ({ section }) => {
       {tab === 7 && <Stack spacing={3}>
         <Alert severity="info">Set the dues schedule below, then use Record Dues Payment for money already received. These payments appear in the member’s dues history. This does not charge the member online or create a donation.</Alert>
         <Box><Typography variant="h6" sx={{ mb: 1 }}>Dues schedules</Typography><CrudTable searchable columns={duesCols} fields={duesFields} fetchRows={() => churchApi.getDues()} createRow={async d => { const r = await churchApi.createDues(d); loadLists(); return r; }} updateRow={async (id, d) => { const r = await churchApi.updateDues(id, d); loadLists(); return r; }} deleteRow={async id => { const r = await churchApi.deleteDues(id); loadLists(); return r; }} addLabel="Set Member Dues" emptyText="No member dues have been set." /></Box>
-        <Box><Typography variant="h6" sx={{ mb: 1 }}>Dues payments</Typography><CrudTable searchable columns={duesPaymentCols} fields={duesPaymentFields} fetchRows={() => api.get('/church/dues-payments').then(r => r.data.data)} createRow={recordDuesPayment} onDialogOpen={() => { duesPaymentRequestId.current = null; }} addLabel="Record Dues Payment" emptyText="No dues payments recorded yet." rowActions={(r: any) => <Button size="small" onClick={() => setReceipt({ kind: 'dues', id: r.id })}>Receipt</Button>} /></Box>
+        <Box><Typography variant="h6" sx={{ mb: 1 }}>Dues payments</Typography>
+          <CrudTable
+            searchable
+            columns={duesPaymentCols}
+            fields={duesPaymentFields}
+            fetchRows={() => api.get('/church/dues-payments').then(r => r.data.data)}
+            createRow={recordDuesPayment}
+            updateRow={canManagePayments ? churchApi.updateDuesPayment : undefined}
+            deleteRow={canManagePayments ? churchApi.deleteDuesPayment : undefined}
+            hideDefaultRowActions
+            deleteConfirmText="Delete this dues payment? This cannot be undone."
+            onDialogOpen={() => { duesPaymentRequestId.current = null; }}
+            addLabel="Record Dues Payment"
+            emptyText="No dues payments recorded yet."
+            rowActions={(r: any, _reload: () => void, actions?: { edit: () => void; remove: () => void }) => (
+              <FinanceRowActions
+                onReceipt={() => setReceipt({ kind: 'dues', id: r.id })}
+                onEdit={canManagePayments ? actions?.edit : undefined}
+                onDelete={canManagePayments ? actions?.remove : undefined}
+              />
+            )}
+          />
+        </Box>
       </Stack>}
       {tab === 8 && <ServiceChargesPanel />}
-      {tab === 9 && <CrudTable searchable columns={givingCols} fields={givingFields} fetchRows={() => churchApi.getGiving()} emptyText="No payment history yet." rowActions={(r: any) => <Button size="small" onClick={() => setReceipt({ kind: 'giving', id: r.id })}>Receipt</Button>} />}
+      {tab === 9 && (
+        <CrudTable
+          searchable
+          columns={givingCols}
+          fields={givingFields}
+          fetchRows={() => churchApi.getGiving()}
+          updateRow={canManagePayments ? churchApi.updateGiving : undefined}
+          deleteRow={canManagePayments ? churchApi.deleteGiving : undefined}
+          hideDefaultRowActions
+          deleteConfirmText="Delete this giving record? This cannot be undone."
+          emptyText="No payment history yet."
+          rowActions={(r: any, _reload: () => void, actions?: { edit: () => void; remove: () => void }) => (
+            <FinanceRowActions
+              onReceipt={() => setReceipt({ kind: 'giving', id: r.id })}
+              onEdit={canManagePayments ? actions?.edit : undefined}
+              onDelete={canManagePayments ? actions?.remove : undefined}
+            />
+          )}
+        />
+      )}
       {receipt && <ReceiptDialog kind={receipt.kind} recordId={receipt.id} onClose={() => setReceipt(null)} />}
     </Box>
   );

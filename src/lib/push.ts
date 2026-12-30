@@ -189,6 +189,61 @@ export async function sendPushToUsers(
   return total;
 }
 
+/** Active accounts in one church that hold any of the supplied roles. */
+export async function pushToTenantRoles(
+  tenantId: string,
+  roles: string[],
+  payload: PushPayload,
+  options: { excludeUserId?: string | null } = {},
+): Promise<number> {
+  if (!tenantId || !roles.length) return 0;
+  try {
+    let query = db('users')
+      .where({ tenantId })
+      .whereIn('role', roles)
+      .where(function () {
+        this.whereNull('status').orWhere('status', 'active');
+      })
+      .select('uid');
+    if (options.excludeUserId) query = query.whereNot({ uid: String(options.excludeUserId) });
+    const rows = await query;
+    return sendPushToUsers(rows.map((row: any) => String(row.uid)), payload, tenantId);
+  } catch (error) {
+    console.warn('[push] Could not resolve role recipients:', (error as Error).message);
+    return 0;
+  }
+}
+
+/** Account linked to a member profile, if one is active. */
+export async function pushToMember(
+  tenantId: string,
+  member: any,
+  payload: PushPayload,
+  options: { excludeUserId?: string | null } = {},
+): Promise<number> {
+  if (!tenantId || !member) return 0;
+  try {
+    let query = db('users')
+      .where({ tenantId })
+      .where(function () {
+        if (member.portalUserUid) this.where('uid', String(member.portalUserUid));
+        if (member.id) this.orWhere('memberId', String(member.id));
+        if (member.email) this.orWhereRaw('lower(email) = ?', [String(member.email).toLowerCase()]);
+        if (!member.portalUserUid && !member.id && !member.email) this.whereRaw('1 = 0');
+      })
+      .where(function () {
+        this.whereNull('status').orWhere('status', 'active');
+      })
+      .select('uid');
+    if (options.excludeUserId) query = query.whereNot({ uid: String(options.excludeUserId) });
+    const rows = await query;
+    return sendPushToUsers(rows.map((row: any) => String(row.uid)), payload, tenantId);
+  } catch (error) {
+    console.warn('[push] Could not resolve member recipient:', (error as Error).message);
+    return 0;
+  }
+}
+
 /** Human wording used in task notifications: "due today", "due tomorrow", etc. */
 export function dueDatePhrase(dueDate: Date | string | null | undefined, now = new Date()): string {
   if (!dueDate) return 'no due date';

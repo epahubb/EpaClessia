@@ -110,6 +110,17 @@ export default function PastorPrayers() {
     }
   };
 
+  const deletePrayer = async (p: Prayer) => {
+    if (!window.confirm('Delete this prayer request and all its updates? This cannot be undone.')) return;
+    try {
+      await pastorService.deletePrayerRequest(p.id);
+      setPrayers((prev) => prev.filter((x) => x.id !== p.id));
+      notify('Prayer request deleted.', 'info');
+    } catch (e: any) {
+      notify(e?.response?.data?.error || e?.message || 'Could not delete prayer request', 'error');
+    }
+  };
+
   const visible = prayers.filter((p) =>
     filter === 'all' ? true : filter === 'active' ? ['open', 'praying'].includes(p.status) : p.status === filter
   );
@@ -213,6 +224,9 @@ export default function PastorPrayers() {
                     <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
                       Pastors set Open, Praying or Closed. Only the member marks Answered.
                     </Typography>
+                  </Box>
+                  <Box sx={{ mt: 1.5, display: 'flex', justifyContent: 'flex-end' }}>
+                    <Button size="small" color="error" onClick={() => void deletePrayer(p)}>Delete request</Button>
                   </Box>
                 </CardContent>
               </Card>

@@ -189,6 +189,10 @@ export const churchApi = {
   // Giving
   getGiving: async (params?: any) => unwrap((await api.get('/church/giving', { params })).data),
   addGiving: async (data: any) => (await api.post('/church/giving', data)).data,
+  updateGiving: async (id: string, data: any) => (await api.put(`/church/giving/${encodeURIComponent(id)}`, data)).data,
+  deleteGiving: async (id: string) => (await api.delete(`/church/giving/${encodeURIComponent(id)}`)).data,
+  updateDuesPayment: async (id: string, data: any) => (await api.put(`/church/dues-payments/${encodeURIComponent(id)}`, data)).data,
+  deleteDuesPayment: async (id: string) => (await api.delete(`/church/dues-payments/${encodeURIComponent(id)}`)).data,
   initGiving: async (data: any) => (await api.post('/church/giving/initialize', data)).data,
 
   // Finance modules

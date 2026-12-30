@@ -43,3 +43,122 @@
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/*
+ * On phones and narrow tablets every data table is presented as a vertical
+ * stack of record cards instead of a sideways-scrolling grid. WorkspaceShell
+ * labels each cell with its column heading; the rules below turn each row
+ * into a card. Print previews keep the normal table layout.
+ */
+@media (max-width: 899px) {
+  .MuiTableContainer-root:has(> table.mobile-card-table) {
+    overflow: visible !important;
+  }
+  table.mobile-card-table {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: separate !important;
+  }
+  table.mobile-card-table thead {
+    display: none !important;
+  }
+  table.mobile-card-table tbody {
+    display: flex !important;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    padding: 4px;
+  }
+  table.mobile-card-table tbody tr {
+    display: block !important;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    border-radius: 12px;
+    background: rgba(128, 128, 128, 0.035);
+    padding: 4px 2px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  }
+  table.mobile-card-table tbody tr.mobile-card-empty {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    background: transparent;
+  }
+  table.mobile-card-table tbody td {
+    display: flex !important;
+    width: 100% !important;
+    box-sizing: border-box;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border: 0 !important;
+    padding: 7px 10px !important;
+    text-align: right;
+    white-space: normal !important;
+    max-width: none !important;
+    overflow: visible !important;
+    line-height: 1.35;
+  }
+  table.mobile-card-table tbody tr.mobile-card-empty td {
+    display: block !important;
+    width: 100% !important;
+    text-align: center;
+    padding: 14px 10px !important;
+  }
+  table.mobile-card-table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    text-align: left;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.35px;
+    text-transform: uppercase;
+    opacity: 0.62;
+    padding-top: 2px;
+  }
+  table.mobile-card-table tbody td:not([data-label])::before,
+  table.mobile-card-table tbody td[data-label=""]::before {
+    display: none;
+    content: none;
+  }
+  table.mobile-card-table tbody td > * {
+    min-width: 0;
+    max-width: 60%;
+  }
+  table.mobile-card-table tbody td[data-label="Actions"],
+  table.mobile-card-table tbody td[data-label="Action"],
+  table.mobile-card-table tbody td[data-label=""] {
+    justify-content: flex-end;
+    align-items: center;
+  }
+  table.mobile-card-table tbody td[data-label="Actions"]::before,
+  table.mobile-card-table tbody td[data-label="Action"]::before {
+    flex: 0 0 auto;
+  }
+  table.mobile-card-table tbody td[data-label="Actions"] > *,
+  table.mobile-card-table tbody td[data-label="Action"] > * {
+    max-width: none;
+  }
+  table.mobile-card-table tbody td .MuiStack-root {
+    flex-wrap: wrap;
+  }
+  #finance-print-document table {
+    display: table !important;
+  }
+  #finance-print-document table thead {
+    display: table-header-group !important;
+  }
+  #finance-print-document table tbody {
+    display: table-row-group !important;
+  }
+  #finance-print-document table tr {
+    display: table-row !important;
+  }
+  #finance-print-document table th,
+  #finance-print-document table td {
+    display: table-cell !important;
+  }
+}

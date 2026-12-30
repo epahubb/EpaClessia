@@ -41,6 +41,7 @@ import {
   User,
 } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
 import tasksService, {
   AssignableMember,
   TaskMinistry,
@@ -89,12 +90,15 @@ const emptyTaskForm = {
 };
 
 export default function TasksWorkspace() {
+  const { user, currentContext } = useAuth();
+  const role = String(currentContext?.role || user?.role || '');
+  const defaultTabForRole = (value: string): TaskTab => (value === 'PASTOR' ? 'assigned_by_me' : 'assigned_to_me');
   const [searchParams, setSearchParams] = useSearchParams();
   const [ministries, setMinistries] = useState<TaskMinistry[]>([]);
   const [ministryFilter, setMinistryFilter] = useState(
     () => new URLSearchParams(window.location.search).get('ministryId') || '',
   );
-  const [tab, setTab] = useState<TaskTab>('assigned_to_me');
+  const [tab, setTab] = useState<TaskTab>(() => defaultTabForRole(role));
   const [tasks, setTasks] = useState<WorkspaceTask[]>([]);
   const [counts, setCounts] = useState({ assignedToMe: 0, assignedByMe: 0, overdue: 0 });
   const [canCreate, setCanCreate] = useState(false);
@@ -135,6 +139,11 @@ export default function TasksWorkspace() {
   useEffect(() => {
     tasksService.getMinistries().then(setMinistries).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (role === 'PASTOR' && tab === 'assigned_to_me') setTab('assigned_by_me');
+    if ((role === 'MEMBER' || role === 'GROUP_LEADER') && tab === 'assigned_by_me') setTab('assigned_to_me');
+  }, [role, tab]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -371,11 +380,15 @@ export default function TasksWorkspace() {
     }
   };
 
+  const assigneeOnlyRole = role === 'MEMBER' || role === 'GROUP_LEADER';
   const tabDefs: Array<{ key: TaskTab; label: string; count: number }> = [
-    { key: 'assigned_to_me', label: 'Assigned to Me', count: counts.assignedToMe },
-    { key: 'assigned_by_me', label: 'Assigned by Me', count: counts.assignedByMe },
+    ...(role === 'PASTOR' ? [] : [{ key: 'assigned_to_me' as TaskTab, label: 'Assigned to Me', count: counts.assignedToMe }]),
+    ...(assigneeOnlyRole ? [] : [{ key: 'assigned_by_me' as TaskTab, label: 'Assigned by Me', count: counts.assignedByMe }]),
     { key: 'overdue', label: 'Overdue', count: counts.overdue },
   ];
+  const assignedToMeTab = tab === 'assigned_to_me';
+  const showCardMenu = !assignedToMeTab && !assigneeOnlyRole;
+  const showSingleWorkButton = assignedToMeTab || assigneeOnlyRole;
 
   return (
     <Box>
@@ -394,12 +407,13 @@ export default function TasksWorkspace() {
               label="Ministry"
               value={ministryFilter}
               onChange={(e) => setMinistryFilter(e.target.value)}
-              sx={{ minWidth: 200 }}
-              SelectProps={{ native: true }}
+              sx={{ minWidth: 220 }}
+              slotProps={{ inputLabel: { shrink: true } }}
+              SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 360 } } } }}
             >
-              <option value="">All ministries</option>
+              <MenuItem value="">All ministries</MenuItem>
               {ministries.map((m) => (
-                <option key={m.id} value={m.id}>{m.name}</option>
+                <MenuItem key={m.id} value={m.id}>{m.name}</MenuItem>
               ))}
             </TextField>
           )}
@@ -464,11 +478,13 @@ export default function TasksWorkspace() {
                     </Box>
                     <Stack direction="row" spacing={0.5} alignItems="center">
                       <Chip size="small" icon={<Flag size={12} />} label={pMeta.label} color={pMeta.color} variant="outlined" />
-                      <Tooltip title="Task actions">
-                        <IconButton size="small" aria-label="Task actions" onClick={(e) => setMenu({ anchor: e.currentTarget, task })}>
-                          <MoreVertical size={18} />
-                        </IconButton>
-                      </Tooltip>
+                      {showCardMenu && (
+                        <Tooltip title="Task actions">
+                          <IconButton size="small" aria-label="Task actions" onClick={(e) => setMenu({ anchor: e.currentTarget, task })}>
+                            <MoreVertical size={18} />
+                          </IconButton>
+                        </Tooltip>
+                      )}
                     </Stack>
                   </Stack>
 
@@ -504,9 +520,12 @@ export default function TasksWorkspace() {
                   )}
 
                   <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
-                    <Button size="small" variant="outlined" onClick={() => openDetail(task.id)}>Open</Button>
-                    {task.isAssignee && !task.locked && (
-                      <Button size="small" variant="contained" onClick={() => openDetail(task.id)}>Update status &amp; report</Button>
+                    {showSingleWorkButton ? (
+                      <Button size="small" variant="contained" onClick={() => openDetail(task.id)}>
+                        Update status &amp; report
+                      </Button>
+                    ) : (
+                      <Button size="small" variant="outlined" onClick={() => openDetail(task.id)}>Open</Button>
                     )}
                   </Stack>
                 </CardContent>
@@ -541,11 +560,6 @@ export default function TasksWorkspace() {
               Reopen task
             </MenuItem>
           ) : null,
-          menu.task.isAssignee && !menu.task.locked ? (
-            <MenuItem key="work" onClick={() => { const t = menu.task!; setMenu({ anchor: null, task: null }); void openDetail(t.id); }}>
-              Update status / report
-            </MenuItem>
-          ) : null,
           menu.task.canDelete ? (
             <MenuItem key="delete" sx={{ color: 'error.main' }} onClick={() => { const t = menu.task!; setMenu({ anchor: null, task: null }); void deleteTask(t); }}>
               Delete
@@ -564,15 +578,15 @@ export default function TasksWorkspace() {
               label="Ministry"
               fullWidth
               value={form.ministryId}
+              slotProps={{ inputLabel: { shrink: true } }}
               onChange={(e) => {
                 const ministryId = e.target.value;
                 setForm((f: any) => ({ ...f, ministryId, assigneeMemberId: '' }));
                 void loadMembers(ministryId);
               }}
-              SelectProps={{ native: true }}
             >
-              <option value="">Choose a ministry…</option>
-              {ministries.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              <MenuItem value="">Choose a ministry…</MenuItem>
+              {ministries.map((m) => <MenuItem key={m.id} value={m.id}>{m.name}</MenuItem>)}
             </TextField>
             <TextField
               label="Title"
@@ -730,12 +744,11 @@ export default function TasksWorkspace() {
                       label="Status"
                       value={workStatus}
                       onChange={(e) => setWorkStatus(e.target.value)}
-                      SelectProps={{ native: true }}
                       sx={{ maxWidth: 240 }}
                     >
-                      <option value="todo">To do</option>
-                      <option value="in_progress">In progress</option>
-                      <option value="done">Done</option>
+                      <MenuItem value="todo">To do</MenuItem>
+                      <MenuItem value="in_progress">In progress</MenuItem>
+                      <MenuItem value="done">Done</MenuItem>
                     </TextField>
                     <TextField
                       label="Report / progress note"

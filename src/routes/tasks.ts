@@ -346,6 +346,12 @@ router.post('/:id/comments', async (req: AuthRequest, res: Response) => {
     };
     await db('task_comments').insert(row);
     await db('ministry_tasks').where({ id: task.id, tenantId: actor.tenantId }).update({ updatedAt: new Date() });
+    const noticeBody = `${actor.name} commented: ${body.slice(0, 100)}${body.length > 100 ? '…' : ''}`;
+    for (const target of [task.createdBy, task.assigneeId]) {
+      if (target && String(target) !== actor.uid) {
+        void sendPushToUser(String(target), { title: `Task comment: ${task.title}`, body: noticeBody, url: `/member/tasks?task=${encodeURIComponent(task.id)}`, taskId: task.id, tag: `task-${task.id}` }, actor.tenantId).catch(() => undefined);
+      }
+    }
     res.status(201).json(row);
   } catch (error) {
     console.error('POST /tasks/:id/comments error:', error);
@@ -560,6 +566,23 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
         },
         actor.tenantId,
       ).catch(() => undefined);
+    } else if ('status' in body || 'report' in body) {
+      const recipient = actor.uid === String(updated.assigneeId || '') ? updated.createdBy : updated.assigneeId;
+      if (recipient && String(recipient) !== actor.uid) {
+        const statusLabel = String(updated.status || 'todo').replace('_', ' ');
+        const reportNote = 'report' in body && body.report ? ' Report added.' : '';
+        void sendPushToUser(
+          String(recipient),
+          {
+            title: `Task update: ${updated.title}`,
+            body: `${actor.name} set the status to ${statusLabel}.${reportNote}`,
+            url: `/member/tasks?task=${encodeURIComponent(updated.id)}`,
+            taskId: updated.id,
+            tag: `task-${updated.id}`,
+          },
+          actor.tenantId,
+        ).catch(() => undefined);
+      }
     }
 
     const ministry = await db('ministries').where({ id: updated.ministryId, tenantId: actor.tenantId }).first();
@@ -583,6 +606,11 @@ router.delete('/:id', async (req: AuthRequest, res: Response) => {
     }
     await db('task_comments').where({ tenantId: actor.tenantId, taskId: existing.id }).delete();
     await db('ministry_tasks').where({ id: existing.id, tenantId: actor.tenantId }).delete();
+    for (const target of [existing.assigneeId, existing.createdBy]) {
+      if (target && String(target) !== actor.uid) {
+        void sendPushToUser(String(target), { title: `Task deleted: ${existing.title}`, body: `Deleted by ${actor.name}.`, url: '/member/tasks' }, actor.tenantId).catch(() => undefined);
+      }
+    }
     res.json({ success: true, message: 'The task was deleted.' });
   } catch (error) {
     console.error('DELETE /tasks/:id error:', error);

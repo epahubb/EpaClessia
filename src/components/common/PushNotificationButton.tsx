@@ -145,13 +145,12 @@ export default function PushNotificationButton() {
             {supported && (
               <Alert severity={enabled ? 'success' : 'info'}>
                 {enabled
-                  ? 'This device is subscribed. New task assignments and event cancellations will appear as push notifications.'
-                  : 'Enable notifications to receive task assignments (e.g. “New Task: Print report, due tomorrow.”) and event cancellations on this device.'}
+                  ? 'This device is subscribed. Tasks, events, prayers, giving, dues and church updates will appear as push notifications.'
+                  : 'Enable notifications to receive task assignments, event changes, prayer updates, giving and dues alerts, and other updates relevant to your role.'}
               </Alert>
             )}
             <Typography variant="body2" color="text.secondary">
-              Tapping a task notification opens that task directly in your Tasks page. Notification permission is
-              asked by your browser the first time you enable it.
+              Notifications relevant to your role open the matching page in your workspace. The browser asks for notification permission the first time you enable them.
             </Typography>
           </Stack>
         </DialogContent>

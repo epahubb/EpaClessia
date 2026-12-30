@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import db from '../lib/db';
+import { pushToTenantRoles, sendPushToUser } from '../lib/push';
 import { ministryCounts } from '../lib/ministryRoster';
 import { memberHasPhotoSelect } from '../lib/memberPhotos';
 import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
@@ -45,7 +46,7 @@ router.get('/groups', handle(async (req: any, res: any) => {
  * pending until a church admin or that ministry's leader approves it.
  */
 router.post('/groups/:id/join', handle(async (req: any, res: any) => {
-  const { tenantId, member } = context(req);
+  const { tenantId, member, user } = context(req);
   if (!member) return res.status(409).json({ error: 'Ask your administrator to link your member profile before requesting to join a ministry.' });
   const ministry = await db('ministries').where({ id: req.params.id, tenantId, status: 'active' }).first();
   if (!ministry) return res.status(404).json({ error: 'Active ministry or department not found.' });
@@ -65,6 +66,29 @@ router.post('/groups/:id/join', handle(async (req: any, res: any) => {
       id: `mjr_${randomUUID()}`, tenantId, memberId: member.id, ministryId: ministry.id,
       status: 'pending', requestedAt: now, createdAt: now, updatedAt: now,
     });
+  }
+  void pushToTenantRoles(
+    tenantId,
+    ['CHURCH_ADMIN', 'PASTOR'],
+    {
+      title: `Ministry join request: ${String(ministry.name || 'Ministry').trim()}`,
+      body: `${[member.firstName, member.lastName].filter(Boolean).join(' ').trim() || 'A member'} requested to join.`,
+      url: `/ministry/members?ministryId=${encodeURIComponent(ministry.id)}`,
+      tag: `join-${ministry.id}-${member.id}`,
+    },
+    { excludeUserId: user.uid },
+  ).catch(() => undefined);
+  if (ministry.leaderId && String(ministry.leaderId) !== String(user.uid)) {
+    void sendPushToUser(
+      String(ministry.leaderId),
+      {
+        title: `Ministry join request: ${String(ministry.name || 'Ministry').trim()}`,
+        body: `${[member.firstName, member.lastName].filter(Boolean).join(' ').trim() || 'A member'} requested to join.`,
+        url: `/ministry/members?ministryId=${encodeURIComponent(ministry.id)}`,
+        tag: `join-${ministry.id}-${member.id}`,
+      },
+      tenantId,
+    ).catch(() => undefined);
   }
   res.status(201).json({ success: true, status: 'pending', message: `Your request to join ${ministry.name} has been sent for approval.` });
 }));
@@ -121,7 +145,19 @@ router.post('/prayers', handle(async (req: any, res: any) => {
   if (b.isPrivate !== undefined && typeof b.isPrivate !== 'boolean' || b.anonymous !== undefined && typeof b.anonymous !== 'boolean') return res.status(400).json({ error: 'Choose valid privacy options.' });
   const category = ['general','healing','family','financial','thanksgiving','guidance'].includes(b.category) ? b.category : 'general';
   const row = { id: randomUUID(), tenantId, requesterName: b.anonymous ? 'Anonymous' : user.name, requesterMemberId: member?.id || null, request: b.request.trim(), category, isPrivate: Boolean(b.isPrivate), status: 'open', createdBy: user.uid, createdAt: new Date(), updatedAt: new Date() };
-  await db('prayer_requests').insert(row); res.status(201).json({ ...publicPrayer(row), updates: [] });
+  await db('prayer_requests').insert(row);
+  void pushToTenantRoles(
+    tenantId,
+    ['PASTOR', 'CHURCH_ADMIN'],
+    {
+      title: 'New prayer request',
+      body: `${row.requesterName} submitted a ${category} prayer request.`,
+      url: '/pastor/prayers',
+      tag: `prayer-${row.id}`,
+    },
+    { excludeUserId: user.uid },
+  ).catch(() => undefined);
+  res.status(201).json({ ...publicPrayer(row), updates: [] });
 }));
 
 /** The member may change their request only while it is still Open. */
@@ -160,8 +196,9 @@ router.delete('/prayers/:id', handle(async (req: any, res: any) => {
   const { tenantId, user } = context(req);
   const existing = await db('prayer_requests').where({ id: req.params.id, tenantId }).first();
   if (!existing) return res.status(404).json({ error: 'Prayer request not found.' });
-  if (String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'You can only delete your own prayer request.' });
-  if (existing.status !== 'open') {
+  const privileged = ['CHURCH_ADMIN', 'PASTOR'].includes(String(user?.role || ''));
+  if (!privileged && String(existing.createdBy || '') !== String(user.uid)) return res.status(403).json({ error: 'You can only delete your own prayer request.' });
+  if (!privileged && existing.status !== 'open') {
     return res.status(409).json({ error: 'This prayer request is locked after the pastor began praying. Add an update instead of deleting it.' });
   }
   await db('prayer_updates').where({ tenantId, prayerId: existing.id }).del().catch(() => undefined);
@@ -181,6 +218,17 @@ router.patch('/prayers/:id/status', handle(async (req: any, res: any) => {
     await db('prayer_requests').where({ id: existing.id, tenantId }).update({ status: 'answered', answeredAt: new Date(), updatedAt: new Date() });
   }
   const fresh = await db('prayer_requests').where({ id: existing.id, tenantId }).first();
+  void pushToTenantRoles(
+    tenantId,
+    ['PASTOR', 'CHURCH_ADMIN'],
+    {
+      title: 'Prayer marked answered',
+      body: `${existing.requesterName || 'A member'} marked their prayer request as answered.`,
+      url: '/pastor/prayers',
+      tag: `prayer-${existing.id}`,
+    },
+    { excludeUserId: user.uid },
+  ).catch(() => undefined);
   res.json((await withPrayerUpdates(tenantId, [fresh]))[0]);
 }));
 
@@ -204,6 +252,17 @@ router.post('/prayers/:id/updates', handle(async (req: any, res: any) => {
   };
   await db('prayer_updates').insert(row);
   await db('prayer_requests').where({ id: existing.id, tenantId }).update({ updatedAt: new Date() });
+  void pushToTenantRoles(
+    tenantId,
+    ['PASTOR', 'CHURCH_ADMIN'],
+    {
+      title: 'New update on a prayer request',
+      body: `${row.authorName} added an update to "${existing.request.slice(0, 60)}${existing.request.length > 60 ? '…' : ''}".`,
+      url: '/pastor/prayers',
+      tag: `prayer-${existing.id}`,
+    },
+    { excludeUserId: user.uid },
+  ).catch(() => undefined);
   res.status(201).json({ id: row.id, body: row.body, authorName: row.authorName, createdAt: row.createdAt });
 }));
 const preferences = (m: any) => ({ hasProfile: Boolean(m), directoryOptIn: Boolean(m?.directoryOptIn), directoryShowPhone: Boolean(m?.directoryShowPhone), directoryShowEmail: Boolean(m?.directoryShowEmail) });
