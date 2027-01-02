@@ -316,13 +316,21 @@ export default function MemberProfile() {
                 </Box>
               </Stack>
               <Divider sx={{ my: 2, borderColor: 'rgba(255,255,255,0.2)' }} />
-              <Stack direction="row" justifyContent="space-between">
+              <Stack direction="row" justifyContent="space-between" gap={1.5} useFlexGap flexWrap="wrap">
                 <Box>
                   <Typography variant="caption" sx={{ opacity: 0.7 }}>
                     Member ID
                   </Typography>
                   <Typography variant="body2" fontFamily="monospace">
                     {profile?.membershipId || profile?.id?.slice(-8).toUpperCase() || '—'}
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" sx={{ opacity: 0.7 }}>
+                    Group
+                  </Typography>
+                  <Typography variant="body2">
+                    {data?.group?.name || profile?.groupName || 'Not assigned'}
                   </Typography>
                 </Box>
                 <Box sx={{ textAlign: 'right' }}>

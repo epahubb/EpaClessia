@@ -25,6 +25,7 @@ export interface MemberProfileData {
   photoUrl: string | null;
   hasPhoto?: boolean;
   photoUpdatedAt?: string | null;
+  groupName?: string | null;
   membershipId: string | null;
   membershipStatus: string | null;
   approvalStatus: string | null;
@@ -47,6 +48,7 @@ export interface ProfileResponse {
   profile: MemberProfileData | null;
   account: { uid: string; name: string; email: string; role: string };
   church: { id: string; name: string; logo: string | null } | null;
+  group?: { id: string; name: string | null; leaderName?: string | null } | null;
   family: { id: string; name: string; address: string | null; phone: string | null } | null;
   familyMembers: FamilyMember[];
   hasMemberRecord: boolean;

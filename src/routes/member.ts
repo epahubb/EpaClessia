@@ -14,6 +14,7 @@ import {
 } from '../services/paystack';
 import { parseQrPayload, checkQrToken, checkEventQrWindow } from '../lib/attendance';
 import { excludeDeletedMembers, memberSupportsSoftDelete } from '../lib/memberSoftDelete';
+import { findMemberRecordForAccount } from '../lib/memberAccountLink';
 import {
   getTransactionCharge,
   applyTransactionCharge,
@@ -102,10 +103,29 @@ async function resolveMember(req: AuthRequest, res: Response, next: NextFunction
         .where({ tenantId: dbUser.tenantId }), softDelete)
         .whereRaw('lower(email) = ?', [String(dbUser.email).toLowerCase()])
         .first();
-
-      // Repair the missing link so later requests take the direct path above.
-      if (memberRecord) {
-        await db('users').where({ uid: dbUser.uid }).update({ memberId: memberRecord.id }).catch(() => {});
+    }
+    // Older accounts may have been created before the member/portal link was
+    // stored. Match an unlinked record by the same phone and full name before
+    // treating the account as having no member record. Without this a leader
+    // editing their profile could create a duplicate member row.
+    if (!memberRecord) {
+      const candidateRows = await excludeDeletedMembers(db('members')
+        .where({ tenantId: dbUser.tenantId })
+        .whereNotNull('phone'), softDelete)
+        .select('id', 'firstName', 'lastName', 'phone')
+        .limit(5000);
+      const match = findMemberRecordForAccount(dbUser, candidateRows as any[]);
+      if (match) {
+        memberRecord = await excludeDeletedMembers(db('members')
+          .where({ id: match.id, tenantId: dbUser.tenantId }), softDelete).first();
+      }
+    }
+    if (memberRecord) {
+      await db('users').where({ uid: dbUser.uid }).update({ memberId: memberRecord.id }).catch(() => {});
+      if (!memberRecord.portalUserUid || String(memberRecord.portalUserUid) !== String(dbUser.uid)) {
+        await db('members').where({ id: memberRecord.id, tenantId: dbUser.tenantId })
+          .update({ portalUserUid: dbUser.uid }).catch(() => {});
+        memberRecord = { ...memberRecord, portalUserUid: dbUser.uid };
       }
     }
     (req as any).memberRecord = memberRecord;
@@ -772,11 +792,17 @@ router.get('/profile', async (req: AuthRequest, res) => {
     }
 
     const tenant = await db('tenants').where({ id: tenantId }).first();
+    let group: any = null;
+    if (member?.groupId) {
+      group = await db('church_groups').where({ id: member.groupId, tenantId }).select('id', 'name', 'leaderName').first().catch(() => null);
+    }
+    const profileMember = member && group ? { ...member, groupName: group.name || member.groupName || null } : member;
 
     res.json({
-      profile: safeProfile(member, commPreferences),
+      profile: safeProfile(profileMember, commPreferences),
       account: { uid: user?.uid, name: user?.name, email: user?.email, role: user?.role },
       church: tenant ? { id: tenant.id, name: tenant.name, logo: toDataUrl(tenant.logoImage, tenant.logoMimeType) || tenant.logo || null } : null,
+      group: group ? { id: group.id, name: group.name || null, leaderName: group.leaderName || null } : null,
       family,
       familyMembers,
       hasMemberRecord: !!member,

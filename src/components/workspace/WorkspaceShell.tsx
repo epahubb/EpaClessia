@@ -16,7 +16,7 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
     links?: WorkspaceLink[];
     banner?: React.ReactNode;
 }) {
-    const definition = portalDefinitions[portal], links = customLinks || definition.links, theme = useTheme(), mobile = useMediaQuery(theme.breakpoints.down('lg')), compact = useMediaQuery('(max-width:899px)'), location = useLocation(), navigate = useNavigate();
+    const definition = portalDefinitions[portal], links = customLinks || definition.links, theme = useTheme(), mobile = useMediaQuery(theme.breakpoints.down('lg')), compact = useMediaQuery('(max-width:899px)'), phone = useMediaQuery('(max-width:599px)'), location = useLocation(), navigate = useNavigate();
     const { user, logout, currentContext } = useAuth(), { mode, toggleColorMode } = useColorMode(), { branding } = useBranding();
     const [open, setOpen] = useState(false), [command, setCommand] = useState(false), [help, setHelp] = useState(false), [query, setQuery] = useState(''), [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const identity = useQuery({ queryKey: ['workspace-identity', user?.tenantId], queryFn: async () => (await api.get('/workspace/identity')).data, enabled: portal !== 'super-admin' && Boolean(user?.tenantId), staleTime: 60000 });
@@ -70,7 +70,7 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
     }, [compact]);
     const nav = (l: WorkspaceLink) => { const Icon = icons[l.icon] || FileText; return <ListItemButton aria-current={selected?.path === l.path ? 'page' : undefined} key={l.path} selected={selected?.path === l.path} onClick={() => go(l.path)} sx={{ borderRadius: 2, minHeight: 42, mb: .4, px: 1.5, color: '#b4c3d0', '&.Mui-selected': { bgcolor: '#203c41', color: definition.accent }, '&.Mui-selected:hover': { bgcolor: '#28474c' }, '&:hover': { bgcolor: '#1a303d' }, '&:focus-visible': { outline: '2px solid #a4f3cb', outlineOffset: 1 } }}><ListItemIcon sx={{ color: 'inherit', minWidth: 32 }}><Icon size={18}/></ListItemIcon><ListItemText primary={l.label} primaryTypographyProps={{ fontSize: 13, fontWeight: selected?.path === l.path ? 750 : 500 }}/></ListItemButton>; };
     const sidebar = <Box component="nav" aria-label={`${definition.title} navigation`} sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#0e202c', color: '#fff', p: 2 }}><Stack direction="row" gap={1.2} alignItems="center" sx={{ p: 1, mb: 2 }}><Box sx={{ p: 1, bgcolor: definition.accent, color: '#153741', display: 'flex', borderRadius: 2 }}><Building2 size={23}/></Box><Box sx={{ minWidth: 0 }}><Typography fontWeight={800} fontSize={15} noWrap>{branding.platformName || 'Ecclesia'}</Typography><Typography fontSize={10} color="#9cb1c1" sx={{ textTransform: 'uppercase', letterSpacing: .7 }}>{definition.title}</Typography></Box>{mobile && <IconButton aria-label="Close navigation" onClick={() => setOpen(false)} sx={{ color: '#fff', ml: 'auto' }}><X size={18}/></IconButton>}</Stack>
- <Button color="inherit" onClick={() => setCommand(true)} startIcon={<Search size={16}/>} endIcon={<span style={{fontSize:10}}>⌘ / Ctrl K</span>} sx={{ color: '#d1dfe8', border: '1px solid #2c424f', justifyContent: 'space-between', mb: 2, fontSize: 11 }}>Find a page</Button>
+<Button color="inherit" onClick={() => setCommand(true)} startIcon={<Search size={16}/>} endIcon={phone ? undefined : <span style={{fontSize:10}}>⌘ / Ctrl K</span>} sx={{ color: '#d1dfe8', border: '1px solid #2c424f', justifyContent: 'space-between', mb: 2, fontSize: 11 }}>Find a page</Button>
  <Box sx={{ flex: 1, overflowY: 'auto' }}>{[...new Set(links.map(l => l.group))].map(group => <Box key={group}>{group !== 'Overview' && <Typography sx={{ px: 1.5, mt: 2, mb: .7, fontSize: 10, fontWeight: 750, color: '#7895a7', letterSpacing: 1.2, textTransform: 'uppercase' }}>{group}</Typography>}{links.filter(l => l.group === group).map(nav)}</Box>)}</Box>
  <Box sx={{ borderTop: '1px solid #2a404d', pt: 1.5, mt: 2 }}><Button color="inherit" fullWidth startIcon={<CircleHelp size={16}/>} onClick={() => setHelp(true)} sx={{ justifyContent: 'flex-start', color: '#c4d5df', fontSize: 12 }}>Workspace guide</Button><Stack direction="row" gap={.7} alignItems="center" sx={{ px: 1, mt: 1 }}><ShieldCheck size={14} color={definition.accent}/><Typography fontSize={10} color="#8da8b8">{portal === 'super-admin' ? 'Platform-wide access. Act with care.' : 'Your church. Your authorized workspace.'}</Typography></Stack></Box></Box>;
     return <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: mode === 'light' ? '#f3f6f8' : 'background.default' }}>
@@ -83,9 +83,6 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
    <Typography noWrap fontWeight={750} fontSize={14} sx={{ maxWidth: '100%' }}>{churchName}</Typography>
    <Typography noWrap fontSize={11} color="text.secondary">{definition.title}</Typography>
  </Box>
- <Tooltip title="Find a page (Ctrl / Command K)">
-   <IconButton aria-label="Find a workspace page" onClick={() => setCommand(true)} sx={{ flexShrink: 0 }}><Search size={19}/></IconButton>
- </Tooltip>
  {portals.length > 1 && (
    <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
      <Button aria-label="Switch workspace" onClick={e => setAnchor(e.currentTarget)} endIcon={<ChevronDown size={14}/>} sx={{ fontSize: 12, minWidth: { xs: 28, md: 64 }, px: { xs: 0.25, md: 1 }, flexShrink: 0, whiteSpace: 'nowrap', '& .MuiButton-endIcon': { ml: { xs: 0, md: 1 } } }}>
@@ -98,9 +95,9 @@ export default function WorkspaceShell({ portal, links: customLinks, banner }: {
  )}
  <Stack direction="row" spacing={0.25} alignItems="center" sx={{ flexShrink: 0 }}>
    <Tooltip title="Toggle light / dark mode">
-     <IconButton aria-label="Toggle color mode" onClick={toggleColorMode} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>{mode === 'light' ? <Moon size={19}/> : <Sun size={19}/>}</IconButton>
+     <IconButton aria-label="Toggle color mode" onClick={toggleColorMode}>{mode === 'light' ? <Moon size={19}/> : <Sun size={19}/>}</IconButton>
    </Tooltip>
-   <Box sx={{ display: { xs: 'none', sm: 'inline-flex' } }}><ChangePasswordButton/></Box>
+   <ChangePasswordButton/>
    {portal !== 'super-admin' && <PushNotificationButton/>}
    <Divider orientation="vertical" flexItem sx={{ my: 2, display: { xs: 'none', sm: 'block' } }}/>
    <Tooltip title={user?.name || 'Signed in'}>
